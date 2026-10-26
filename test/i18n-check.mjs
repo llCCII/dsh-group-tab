@@ -1,4 +1,4 @@
-﻿import { readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 const code = readFileSync("lib/client.js", "utf8");
 let reg = null;

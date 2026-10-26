@@ -1,4 +1,4 @@
-﻿# dsh-group-tab — Workgroup
+# dsh-group-tab — Workgroup
 
 [![npm](https://img.shields.io/npm/v/dsh-group-tab?color=cb3837&label=npm)](https://www.npmjs.com/package/dsh-group-tab)
 [![ci](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml/badge.svg)](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml)

@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "dsh-group-tab",
   "version": "0.3.2",
   "description": "Workgroup — a right-sidebar tab that shows who is working right now, what each member is doing and how long is left, as a live group chat. Registers as a dsh-better-sidebar tab.",

@@ -7,15 +7,38 @@ versions follow [SemVer](https://semver.org/).
 
 ### Fixed
 
-- **Zombie member cards.** A card is only dropped 20 s after `running` turns false, and a child's
-  `running` was taken straight from the host fold. When a subagent session died mid-turn (no terminal
-  event — common when a child is killed or its provider call fails), the host kept reporting
-  `running: true`, so the card and its timer stayed forever (observed: 54 minutes, "+45:49 over
-  estimate"). Subagents are synchronous tool calls, so **a child cannot be working after its parent's
-  turn is over**: a child now counts as running only while the root is busy, or while its own
-  heartbeat is younger than 90 s. Stuck children now fall out of the list 20 s later, like any
-  finished member.
+- **Zombie member cards (first attempt was wrong, this is the real fix).** A card is only
+  removed 20 s after `running` turns false, and a child's `running` came straight from the host
+  fold. A subagent session that died mid-turn kept `running: true` host-side, so the card and its
+  timer lived forever (observed: 54 minutes, "+45:49 over estimate").
 
+  The first fix gated that on "is the root busy" — useless, because the root is busy almost all the
+  time, so the zombie survived. **A child is now judged only by its own heartbeat:**
+
+  | 情况 | 判定 |
+  |---|---|
+  | 宿主报 running，且自己的心跳 < 5 分钟 | 在跑（转圈 + ETA） |
+  | 宿主报 running，有心跳但已过期 | **失联**（灰点 + "失联 · 已 Nm 无事件"），不再假装在跑 |
+  | 宿主报 running，从来没有过事件 | 看父代理：父忙 → 在跑（刚拉起），父闲 → 不算 |
+  | 失联超过 30 分钟 | 自动丢卡 |
+
+- `test/child-state-check.mjs` pins that decision table (5 cases + expiry).
+
+### Fixed (tooling)
+
+- **UTF-8 BOM broke profile preflight.** `package.json` written with a BOM makes the strict JSON
+  parse fail (`Unexpected token '\ufeff'`), and DSH drops into Safe Mode with
+  "failed to prepare profile bundle dsh-group-tab". All touched files were re-saved without a BOM.
+
+### Added
+
+- `tools/record-demo.py` — one-command recorder that captures the sidebar region and writes
+  `preview/workgroup-demo.gif` (Pillow, no ffmpeg). `--roi l,t,r,b` crops exactly; it tolerates
+  Electron windows that report no title and `IsWindowVisible === false`.
+- `preview/workgroup-demo.gif` — real-screen recording of the live tab.
+- This changelog.
+
+## [0.3.1] - 2026-10-26
 ## [0.3.1] - 2026-10-26
 
 ### Fixed
