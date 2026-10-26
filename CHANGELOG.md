@@ -3,6 +3,19 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versions follow [SemVer](https://semver.org/).
 
+## [0.3.2] - 2026-10-26
+
+### Fixed
+
+- **Zombie member cards.** A card is only dropped 20 s after `running` turns false, and a child's
+  `running` was taken straight from the host fold. When a subagent session died mid-turn (no terminal
+  event — common when a child is killed or its provider call fails), the host kept reporting
+  `running: true`, so the card and its timer stayed forever (observed: 54 minutes, "+45:49 over
+  estimate"). Subagents are synchronous tool calls, so **a child cannot be working after its parent's
+  turn is over**: a child now counts as running only while the root is busy, or while its own
+  heartbeat is younger than 90 s. Stuck children now fall out of the list 20 s later, like any
+  finished member.
+
 ## [0.3.1] - 2026-10-26
 
 ### Fixed
