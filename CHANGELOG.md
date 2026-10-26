@@ -3,6 +3,22 @@
 All notable changes to this project. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versions follow [SemVer](https://semver.org/).
 
+## [0.3.3] - 2026-10-26
+
+### Fixed
+
+- **A finished member card could stay forever.** The 20 s linger needs a stable
+  `endedAt`, but the "this member finished" record was only written when the previous
+  tick had seen it running. After a page/session reload the first sight of an
+  already-finished child has no previous tick, so `endedAt` was re-stamped to `now`
+  on every poll: `now - endedAt` stayed 0 and the card never expired. The record is
+  now written on first sight whenever the member is known to have run.
+
+### Note
+
+- Version 0.3.2 fixed *stuck-running* children (heartbeat rule). This fixes the other
+  half: children the host correctly reports as finished but whose `endedAt` never stuck.
+
 ## [0.3.2] - 2026-10-26
 
 ### Fixed

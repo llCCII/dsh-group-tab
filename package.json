@@ -1,6 +1,6 @@
 {
   "name": "dsh-group-tab",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Workgroup — a right-sidebar tab that shows who is working right now, what each member is doing and how long is left, as a live group chat. Registers as a dsh-better-sidebar tab.",
   "type": "module",
   "main": "lib/index.js",
@@ -47,7 +47,9 @@
     },
     "client": {
       "platform": "web",
-      "inject": ["timer"]
+      "inject": [
+        "timer"
+      ]
     }
   },
   "peerDependencies": {
