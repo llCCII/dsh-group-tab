@@ -1,4 +1,4 @@
-# dsh-group-tab — Workgroup
+﻿# dsh-group-tab — Workgroup
 
 [![npm](https://img.shields.io/npm/v/dsh-group-tab?color=cb3837&label=npm)](https://www.npmjs.com/package/dsh-group-tab)
 [![ci](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml/badge.svg)](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml)
@@ -8,6 +8,10 @@
 A right-sidebar tab for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) that shows **who is working right now, what each agent is doing, and how long the rest will probably take** — as a live group chat, not a static log.
 
 ![Workgroup, dark](https://cdn.jsdelivr.net/gh/llCCII/dsh-group-tab@main/preview/workgroup-dark.png)
+
+![Workgroup demo](https://cdn.jsdelivr.net/gh/llCCII/dsh-group-tab@main/preview/workgroup-demo.gif)
+
+*Live: members, their current tool, per-member ETA, and who is waiting on you — recording of the real tab.*
 
 Registered as a tab of [dsh-better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar) (the sidebar plugin that exposes the tab registry other plugins register into).
 
