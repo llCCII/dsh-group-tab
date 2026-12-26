@@ -1,62 +1,63 @@
 {
-  "name": "dsh-group-tab",
-  "version": "0.3.3",
-  "description": "Workgroup — a right-sidebar tab that shows who is working right now, what each member is doing and how long is left, as a live group chat. Registers as a dsh-better-sidebar tab.",
+  "name": "dsh-workgroup-room3",
+  "version": "3.0.0-rc.10",
+  "private": true,
+  "description": "DSH 中文工作群：查看多智能体职责、任务进度和协作简报",
   "type": "module",
-  "main": "lib/index.js",
+  "scripts": {
+    "build": "node build-client.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
   "exports": {
-    ".": "./lib/index.js",
-    "./client": "./lib/client.js"
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
   },
   "files": [
-    "lib",
-    "preview",
+    "test/*.test.mjs",
+    "build-client.mjs",
+    "client/room-shell.js",
+    "client/modeling.js",
+    "client/teaching.js",
+    "client/universal.js",
+    "lib/providers.mjs",
+    "lib/harness.mjs",
+    "index.js",
+    "history.mjs",
+    "client.js",
+    "artifacts.mjs",
+    "professional.mjs",
+    "translate.mjs",
+    "tools/translate.py",
+    "icon.svg",
+    "locale/*.json",
     "cordis.patch.yml",
-    "README.md",
-    "README.zh-CN.md",
-    "CHANGELOG.md",
-    "LICENSE"
+    "contract.mjs",
+    "lib/dispatch-progress.mjs",
+    "lib/employees.mjs",
+    "lib/skills-experience.mjs",
+    "lib/room-projection.mjs",
+    "lib/workgroup-runtime.mjs",
+    "lib/directory-actions.mjs",
+    "client/composer.js",
+    "client/message-model.js",
+    "client/chat-list.js",
+    "client/session-time.js",
+    "client/timeline.js",
+    "client/member-panel.js",
+    "client/chat-bridge.js",
+    "client/session-list.js",
+    "client/artifact-panel.js",
+    "lib/team.mjs"
   ],
-  "keywords": [
-    "dsh",
-    "dsh-plugin",
-    "deepseek-harness",
-    "dsh-better-sidebar",
-    "sidebar-tab",
-    "subagents",
-    "agent-monitoring",
-    "live-activity"
-  ],
-  "engines": {
-    "node": ">=20"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/llCCII/dsh-group-tab.git"
-  },
-  "homepage": "https://github.com/llCCII/dsh-group-tab#readme",
-  "bugs": {
-    "url": "https://github.com/llCCII/dsh-group-tab/issues"
-  },
-  "publishConfig": {
-    "access": "public"
-  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web",
-      "inject": [
-        "timer"
-      ]
+      "platform": "web"
     }
-  },
-  "peerDependencies": {
-    "dsh-better-sidebar": ">=0.28.0"
-  },
-  "scripts": {
-    "test": "node test/render-check.mjs && node test/i18n-check.mjs && node test/keys-check.mjs"
-  },
-  "license": "MIT"
+  }
 }

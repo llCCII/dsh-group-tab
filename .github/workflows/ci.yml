@@ -12,12 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - name: Syntax check
-        run: node --check lib/client.js && node --check lib/index.js
-      - name: Offline render check
-        run: node test/render-check.mjs
-      - name: i18n check
-        run: node test/i18n-check.mjs
-      - name: Dictionary key check
-        run: node test/keys-check.mjs
+          node-version: 24
+      - run: node build-client.mjs --generic && node --test test/client.test.mjs
+      - run: npm run build && git diff --exit-code -- client.js
+      - run: node --check index.js && npm test

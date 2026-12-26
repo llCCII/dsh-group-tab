@@ -1,0 +1,42 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {foldMessage} from '../client/chat-list.js'
+import {withTrace} from '../client/artifact-panel.js'
+import {teamConfig} from '../lib/team.mjs'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
+test('首次异步同步后外部成员建议进入工作群，五栏可切换',async()=>{
+ let def,tab,i=0;const effects=[],state=[],win=new EventTarget()
+ win.__ModuleLoader__={load:x=>def=x}
+ const data={thread:{messages:[],members:[],files:[]},crew:{root:'s',chat:[],tasks:[],members:[],plan:{}},harness:{scope:'mixed',members:[{id:'x',name:'测试员',advice:'样本建议'}],tasks:[]}}
+ const sandbox={window:win,document:new EventTarget(),AbortSignal,clearTimeout,setTimeout:()=>0,fetch:async path=>({ok:true,json:async()=>data[path.split('/').pop()]})}
+ runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'),sandbox)
+ const React={createElement:(type,p,...children)=>({type,p,children}),useState(v){const k=i++;if(!(k in state))state[k]=typeof v==='function'?v():v;return [state[k],x=>state[k]=typeof x==='function'?x(state[k]):x]},useRef:v=>React.useState({current:v})[0],useEffect:f=>effects.push(f),useLayoutEffect(){},useMemo:f=>f(),useCallback:f=>f,useSyncExternalStore:(_,get)=>get()}
+ const sidebar={hostRouteUrl:p=>p,registerTab:t=>tab=t}
+ def.factory(()=>React).apply({get:()=>({list:{getSnapshot:()=>({byId:{s:{id:'s',title:'样本'}}})}}),plugin:x=>x.apply({effect:f=>f(),betterSidebar:sidebar})})
+ const app=tab.component({sessionId:'s'}),thread=app.type(app.p).children.at(-1);state.length=effects.length=0
+ const render=()=>{i=0;return thread.type(thread.p)}
+ render();const cleanups=effects.slice().map(fn=>fn());await new Promise(setImmediate)
+ for(const button of render().children[1].children){button.p.onClick();const tree=render();if(button.children[0]==='成员')assert.match(JSON.stringify(tree),/样本建议/)}
+ for(const off of cleanups)if(typeof off==='function')off()
+})
+test('三档消息密度不折叠告警、直接消息、交付卡或用户指令',()=>{
+ for(const mode of ['详细','精简','协作']){
+  for(const msg of [{kind:'agent',text:'待确认'},{kind:'progress',text:'交付完成'},{kind:'user'},{kind:'activity',targets:['me']},{kind:'activity',id:'file'}])assert.equal(foldMessage(msg,mode,new Map([['file',1]])),false)
+  assert.equal(foldMessage({kind:'progress'},mode),mode==='精简');assert.equal(foldMessage({kind:'activity'},mode),mode!=='详细')
+ }
+})
+test('提交按路径关联，复审只按明确任务号，不按同名文件猜测',()=>{
+ const crew={artifacts:[{path:'a/b',version:'1'},{path:'d/b',version:'2'}],tasks:[{id:'T1',state:'待验收',review:'复核'}]}
+ const file={sid:'x',path:'a\\b'}
+ const a=withTrace(file,crew,()=> '成员');assert.equal(a.audit,'');assert.deepEqual(a.revisions,['1']);assert.equal(file.authorName,undefined)
+ assert.equal(withTrace({...file,taskId:'T1'},crew,()=> '成员').audit,'待验收 · 复核')
+})
+test('直接加载实际产物验证侧栏注册协议，未安装技能时通用配置有效',()=>{
+ let def,tab
+ runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'),{window:{__ModuleLoader__:{load:x=>{def=x}}}},{timeout:3000})
+ assert.equal(def.id,'dsh-workgroup-room3')
+ const client=def.factory(name=>{assert.equal(name,'react');return {createElement(){throw Error('unexpected render')}}})
+ client.apply({plugin:x=>x.apply({effect:f=>f(),betterSidebar:{registerTab:t=>{tab=t}}})})
+ assert.equal(tab.title(),'工作群');assert.equal(typeof tab.component,'function');assert.deepEqual(teamConfig('').extensions,[])
+})
