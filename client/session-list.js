@@ -41,7 +41,7 @@ const SESSION_LIST_CSS = `
 .wgs-item-head{display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;min-width:0}
 .wgs-choose{flex:1;min-width:120px;min-height:34px;text-align:left;border:0;border-radius:6px;padding:2px 4px;background:transparent;color:inherit;font:inherit;cursor:pointer;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .wgs-title{font-weight:600;overflow-wrap:anywhere}
-.wgs-id{color:#5c687a;font-size:12px}
+.wgs-id{color:var(--mint,#5c687a);font-size:12px;overflow-wrap:anywhere}
 .wgs-badge{font-size:11px;border-radius:8px;padding:0 6px;background:#e7edf5;color:#3e4d61}
 .wgs-badge.wgs-running{background:#dff3ea;color:#155f44}
 .wgs-badge.wgs-pinned{background:#fff0cf;color:#744d00}
@@ -347,7 +347,7 @@ function projectGroupTime(group, now, projectFn) {
   return { status: 'unknown', bucket: 'unknown', lastEnded: null, label: '结束时间未知' };
 }
 
-function disambiguatorsFor(groups) {
+export function disambiguatorsFor(groups) {
   const byTitle = new Map();
   for (const g of groups) {
     if (!byTitle.has(g.title)) byTitle.set(g.title, []);
@@ -489,6 +489,8 @@ export function createSessionList(React, modules = {}) {
     const activeGroup = manualGroup || currentGroup || rawGroups.find((g) => g.busy) || rawGroups[0] || null;
     const mode = manualGroup ? 'manual' : 'auto';
     const disambiguators = disambiguatorsFor(rawGroups);
+    const canChoose = typeof p.onChoose === 'function';
+    const labelFor = g => g.title + (disambiguators.has(g.sid) ? ' #' + disambiguators.get(g.sid) : '');
 
     const prepared = rawGroups.map((g) => {
       const time = projectGroupTime(g, now, projectFn);
@@ -584,7 +586,7 @@ export function createSessionList(React, modules = {}) {
         } else {
           setManualGroupId(target);
           const g = groupMap.get(target);
-          const label = g ? g.title : target;
+          const label = g ? labelFor(g) : target;
           tell('ok', '已手动固定：' + label + '（界面状态，不表示宿主已持久化）');
         }
       });
@@ -704,7 +706,8 @@ export function createSessionList(React, modules = {}) {
       const isActive = !!(activeGroup && activeGroup.sid === g.sid);
       const isPinned = pinnedSet.has(g.sid);
       const pinPending = !!pending['pin:' + g.sid];
-      const renaming = editingId === g.sid;
+      const canRename = typeof p.onRename === 'function';
+      const renaming = canRename && editingId === g.sid;
       const renamePending = !!pending['rename:' + g.sid];
       const resumePending = !!pending['resume:' + g.sid];
       const hasResume = typeof p.onResume === 'function';
@@ -717,24 +720,24 @@ export function createSessionList(React, modules = {}) {
         ...(isActive ? [h('span', { key: 'act', className: 'wgs-badge wgs-active', 'data-active-badge': 'true' }, mode === 'manual' ? '手动固定' : '当前')] : []),
       ];
       const actions = [
-        h('button', {
+        typeof p.onPin === 'function' && h('button', {
           key: 'pin', type: 'button', className: 'wgs-pin', 'data-action': 'pin', 'data-pin-group': g.sid,
-          'aria-pressed': isPinned ? 'true' : 'false', 'aria-label': (isPinned ? '取消置顶 ' : '置顶 ') + g.title,
+          'aria-pressed': isPinned ? 'true' : 'false', 'aria-label': (isPinned ? '取消置顶 ' : '置顶 ') + labelFor(g),
           disabled: pinPending, onClick: () => togglePin(g.sid),
         }, pinPending ? '处理中…' : (isPinned ? '取消置顶' : '置顶')),
-        h('button', {
+        canRename && h('button', {
           key: 'rename', type: 'button', className: 'wgs-rename-btn', 'data-action': 'rename', 'data-rename-group': g.sid,
-          'aria-label': '重命名 ' + g.title, disabled: renaming || renamePending,
+          'aria-label': '重命名 ' + labelFor(g), disabled: renaming || renamePending,
           onClick: () => startRename(g.sid),
         }, '重命名'),
-        h('button', {
+        hasResume && h('button', {
           key: 'resume', type: 'button', className: 'wgs-resume', 'data-action': 'resume', 'data-resume-group': g.sid,
-          'aria-label': '恢复会话 ' + g.title,
-          disabled: g.running || resumePending || !hasResume,
-          title: g.running ? '运行中，无需恢复' : (!hasResume ? '未接入恢复回调' : undefined),
+          'aria-label': '恢复会话 ' + labelFor(g),
+          disabled: g.running || resumePending,
+          title: g.running ? '运行中，无需恢复' : undefined,
           onClick: () => resumeGroup(g.sid),
         }, resumePending ? '恢复中…' : '恢复会话'),
-      ];
+      ].filter(Boolean);
       const metaKids = [
         h('span', { key: 'time', className: 'wgs-meta-time', 'data-time-label': 'true' }, g.time.label),
         h('span', { key: 'members', className: 'wgs-meta-members', 'data-member-label': 'true' }, g.memberCount + ' 人'),
@@ -774,12 +777,12 @@ export function createSessionList(React, modules = {}) {
         'data-last-message': g.lastMessage ? g.lastMessage.text : '',
       },
         h('div', { key: 'head', className: 'wgs-item-head' },
-          h('button', {
+          canChoose ? h('button', {
             key: 'choose', type: 'button', className: 'wgs-choose', 'data-session-choose': g.sid,
             'aria-current': isActive ? 'true' : undefined,
             onClick: () => chooseGroup(g.sid, false),
-          }, ...kids),
-          h('div', { key: 'actions', className: 'wgs-actions' }, ...actions),
+          }, ...kids) : h('div', { key: 'label', className: 'wgs-choose', style: { cursor: 'default' } }, ...kids),
+          actions.length ? h('div', { key: 'actions', className: 'wgs-actions' }, ...actions) : null,
         ),
         h('div', { key: 'meta', className: 'wgs-meta' }, ...metaKids),
         h('div', { key: 'last', className: 'wgs-last', 'data-last-message-line': 'true' }, g.lastMessage ? '最近：' + g.lastMessage.text : '暂无消息摘要'),
@@ -787,7 +790,7 @@ export function createSessionList(React, modules = {}) {
       );
     }
 
-    const activeTitle = activeGroup ? activeGroup.title : '';
+    const activeTitle = activeGroup ? labelFor(activeGroup) : '';
     const modeText = mode === 'manual'
       ? '手动固定：' + activeTitle + '（仅当前界面，不表示宿主已持久化）'
       : '自动跟随宿主当前会话';
@@ -797,7 +800,7 @@ export function createSessionList(React, modules = {}) {
       h('header', { key: 'head', className: 'wgs-head' },
         h('h2', { key: 'h', className: 'wgs-title-heading' }, '会话'),
         h('span', { key: 'cnt', className: 'wgs-counts', 'data-running-count': String(runningCount) }, runningCount + ' 个运行中'),
-        h('button', {
+        canChoose && h('button', {
           key: 'follow', type: 'button', className: 'wgs-follow', 'data-action': 'follow',
           'aria-label': mode === 'manual' ? '恢复跟随宿主当前会话' : '正在跟随宿主当前会话',
           'aria-pressed': mode === 'manual' ? 'true' : 'false',

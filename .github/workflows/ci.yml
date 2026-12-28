@@ -13,6 +13,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
       - run: node build-client.mjs --generic && node --test test/client.test.mjs
       - run: npm run build && git diff --exit-code -- client.js
       - run: node --check index.js && npm test

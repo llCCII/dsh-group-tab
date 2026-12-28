@@ -366,17 +366,17 @@ export default function createChatList(React) {
     const blocks = buildBlocks(messages, mergeMs,mode,p.cards);
     const newCount = num(p.newCount);
     const hideGroupId = p.hideGroupId === true;
-    const displayTitle = p.title != null && String(p.title).trim() ? String(p.title).trim() : '群聊';
+    const displayTitle = p.title != null && String(p.title).trim() ? String(p.title).trim() : '会议室';
     return h('section', {
       className: 'wgcl',
       role: 'region',
-      'aria-label': '群聊消息列表' + (!hideGroupId && groupId ? ' · ' + groupId : ''),
+      'aria-label': '会议室消息列表' + (!hideGroupId && groupId ? ' · ' + groupId : ''),
       'data-group': groupId,
       'data-follow': p.follow === false ? 'false' : 'true',
     },
       h('style', { key: 'style' }, CHAT_CSS),
       h('header', { key: 'head', className: 'wgcl-head' },
-        h('span', { key: 'ti', className: 'wgcl-title' }, hideGroupId ? displayTitle : '群聊' + (groupId ? ' · ' + groupId : '')),
+        h('span', { key: 'ti', className: 'wgcl-title' }, hideGroupId ? displayTitle : '会议室' + (groupId ? ' · ' + groupId : '')),
         h('span', { key: 'co', className: 'wgcl-count', 'data-count': messages.length }, '共 ' + messages.length + ' 条')),
       h('div',{key:'density',role:'group','aria-label':'消息密度',style:{display:'flex',gap:6,margin:'6px 0'}},...['精简','协作','详细'].map(x=>h('button',{key:x,type:'button','aria-pressed':mode===x,onClick:()=>setMode(x),style:{cursor:'pointer',color:'inherit',background:mode===x?'color-mix(in srgb, currentColor 14%, transparent)':'transparent',border:'1px solid var(--edge)',padding:'3px 10px',borderRadius:8,fontWeight:mode===x?700:400}},x))),
       h('ol', { key: 'list', className: 'wgcl-list', role: 'log', 'aria-live': 'polite' }, blocks.map(renderBlock), p.updates),

@@ -111,10 +111,27 @@ function memberTimes(sessionId,events){
   if(open&&(!complete||open.open>=complete.pairs.at(-1).start))push('turn/start',open.open,open.turn)
   return out
 }
-function observedBusy(agent){
-  try{return agent?.status==='running'?true:agent?.status==='idle'?false:null}catch{return null}
+export function wakeConfirmed(events,wakeId){
+  const last=events.findLast(e=>e.type==='user/message'&&!['runtime-context','skill-catalog','time-context'].includes(e.data?.source?.kind))
+  return !!wakeId&&last?.data?.id===wakeId&&last.data.source?.kind==='agent-message'
 }
-import {artifacts} from './artifacts.mjs'
+// A cold session can spend over ten seconds replaying before the inbox is visible.
+export async function waitForWake(confirmed,valid,now=Date.now,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+  const end=now()+25000
+  while(valid()&&now()<end){
+    if(confirmed())return true
+    await pause(100)
+  }
+  return false
+}
+function observedBusy(agent,row){
+  try{
+    if(row?.activity==='running'||agent?.status==='running')return true
+    if(row?.activity==='inactive'||agent?.status==='idle'||agent?.status==='inactive')return false
+    return null
+  }catch{return null}
+}
+import {artifacts,recentArtifacts} from './artifacts.mjs'
 import {teamConfig} from './lib/team.mjs'
 async function professional(cwd,id){
   const {extensions}=teamConfig()
@@ -124,7 +141,9 @@ async function professional(cwd,id){
   return p?.blind||extensions.includes(p?.kind==='教研'?'auto-jiaoyan':'modeling-group')?p:null
 }
 import {open,realpath} from 'node:fs/promises'
-import {resolve,extname} from 'node:path'
+import {resolve,extname,join,isAbsolute} from 'node:path'
+import {createStaffingLedger,hasCrewStart,staffingSkillReceipts} from './lib/staffing-ledger.mjs'
+import {createCapabilityCatalog,createEmployeeMethodIndex,createSkillExperience} from './lib/skills-experience.mjs'
 import {openStore} from './contract.mjs'
 import {projectRoom} from './lib/room-projection.mjs'
 async function preview(cwd,f){
@@ -156,7 +175,9 @@ export function roomView(ctx,id,members,project){
     // Live views never consume store.legacy; avoid scanning every archive on each poll.
     try{const scoped=teamPath(located.root,id);state=openStore({root:existsSync(scoped)?scoped:located.root}).read()}
     catch{return {ok:false,version:1,bound:false,reason:'store-unavailable',source:'unbound',group:null,project:null,members:[],counts:{members:0,bound:0,unbound:0,withProgress:0,withSkills:0}}}
-    return projectRoom({sessionId:id,snapshot:{project:project||null,members:list},state})
+    let assignments=[]
+    if(!project?.blind)try{assignments=createStaffingLedger(join(teamPath(located.root,id),'work-items'),id).list()}catch{}
+    return projectRoom({sessionId:id,snapshot:{project:project||null,members:list},state,assignments})
   }catch{
     return {ok:false,version:1,bound:false,reason:'unbound',source:'unbound',group:null,project:null,members:[],counts:{members:0,bound:0,unbound:0,withProgress:0,withSkills:0}}
   }
@@ -276,6 +297,23 @@ export async function workgroupHost(ctx,options={}){
   }
   return {ok:true,bound:true,sessionId,identity,readOnly,evidence,actions:HOST_ACTIONS,describe,act}
 }
+// Native coordination is activity metadata only: never copy a private message body.
+export function nativeLinks(events,sid,names){
+  const sent=new Map(),links=[]
+  for(const {type,data,time} of events.slice(-800)){
+    if(type==='tool/call'&&data?.name==='send_message'&&data.callId){
+      const to=names.get(params(data)?.agent)
+      if(to&&to!==sid)sent.set(data.callId,to)
+    }
+    if(type!=='tool/result')continue
+    const key=data?.message?.toolCallId,to=sent.get(key)
+    if(!to)continue
+    sent.delete(key)
+    if(data.error||data.message.isError||!data.message.content?.some(b=>b.type==='text'&&/^message delivered to agent /.test(b.text)))continue
+    links.push({id:'native:'+sid+':'+key,at:Number(time),sid,to,kind:'chat',text:'协作消息已投递',status:'delivered'})
+  }
+  return links
+}
 export async function thread(ctx,id,record){
   if(!/^session-[a-z0-9-]{8,80}$/i.test(id))throw Error('id')
   const sessions=ctx.get('sessions'), agents=ctx.get('agents'), messages=[],members=[]
@@ -283,12 +321,15 @@ export async function thread(ctx,id,record){
   let history,project,cwd
   const files=[]
   const children=await Promise.resolve().then(()=>ctx.subagents.listDescendants(id)).catch(()=>[])
-  for(const item of [{id,label:'主控'},...children.filter(x=>x.kind==='child'&&!x.label?.startsWith('Side: ')).slice(-60)]){
+  const roster=[{id,label:'主控'},...children.filter(x=>x.kind==='child'&&!x.label?.startsWith('Side: ')).slice(-60)]
+  const names=new Map([['lead',id]]),links=[]
+  for(const item of roster){names.set(item.id,item.id);const path=item.path||(!item.parentId||item.parentId===id?item.name:null);if(path)names.set(path,item.id)}
+  for(const item of roster){
     const a=agents?.get(item.id),s=a?.session||sessions?.get(item.id)
     const events=s?.snapshotEvents?.()||[]
-    const bridge={sessionId:item.id,observedBusy:observedBusy(a),timeEvents:memberTimes(item.id,events)}
+    const bridge={sessionId:item.id,observedBusy:observedBusy(a,item),timeEvents:memberTimes(item.id,events)}
     if(item.id===id){cwd=s?.header?.cwd;if(cwd)project=await professional(cwd,id).catch(()=>({kind:'教研',stage:'项目状态待核对，请在流程页重新连接',blind:true,paused:true,roles:[],rows:[]}))}
-    if(cwd&&!project?.blind&&files.length<60&&events.length&&(!s.header?.cwd||s.header.cwd===cwd))files.push(...await artifacts(events,cwd,item.id).catch(()=>[]))
+    if(cwd&&!project?.blind&&events.length&&(!s.header?.cwd||s.header.cwd===cwd))files.push(...await artifacts(events,cwd,item.id).catch(()=>[]))
     if(item.id===id&&record)history=await record(id,events).catch(()=>({root:id,items:[],failed:true}))
     if(item.id===id)for(const e of events){
       if(e.type==='subagent/catalog'&&typeof e.data?.label==='string'){
@@ -331,17 +372,19 @@ export async function thread(ctx,id,record){
       latest ||= text.slice(0,350)
       messages.push({id:item.id+':'+i,sid:item.id,at:time,kind:'agent',text});n++
     }
+    if(!project?.blind)links.push(...nativeLinks(events,item.id,names))
     const busy=a?.status==='running'||item.activity==='running'
     for(const step of steps.slice(0,item.id===id?4:2))messages.push({id:step.id,sid:item.id,kind:'activity',at:step.at,text:step.label+(step.count>1?' · '+step.count+' 次':'')})
     if(item.id!==id&&busy&&item.description&&assigned)messages.push({kind:'assignment',id:'assign:'+item.id,sid:item.id,at:assigned,text:'负责：'+item.description})
     const duty=duties.get(item.id)||duties.get(item.name)||duties.get(item.label)||item.description?.slice?.(0,60)||item.label
     const info=signals(events)
+    if(!project?.blind)info.wgFault=lastFault(item.id,events)
     if(!info.plan&&assignedPlans.has(item.id)&&events.filter(e=>e.type==='user/message'&&e.data?.source?.kind==='user').length<=1){
       info.plan=assignedPlans.get(item.id)
       info.planSource='assignment'
     }
     const skills=[...new Set(events.filter(e=>e.type==='tool/call'&&e.data?.name==='skill').map(e=>params(e.data)?.name).filter(n=>typeof n==='string'&&/^[a-z0-9-]{1,64}$/i.test(n)))].slice(-8)
-    members.push({sid:item.id,name:item.name||item.label,...bridge,duty,skills,model:typeof model==='string'?model:'',busy,tool,last,latest,...info,description:typeof item.description==='string'?item.description.slice(0,220):''})
+    members.push({sid:item.id,parentId:item.parentId,name:item.name||item.label,...bridge,duty,skills,model:typeof model==='string'?model:'',busy,tool,last,latest,...info,description:typeof item.description==='string'?item.description.slice(0,220):''})
   }
   const recent=messages.reverse().sort((a,b)=>a.at-b.at).slice(-120)
   for(const row of [...members,...recent]){
@@ -349,12 +392,34 @@ export async function thread(ctx,id,record){
     for(const step of row.plan||[])step.label=redact(step.label)
   }
   chinese(members,recent)
-  return {members,messages:recent,history,professional:project,files:files.slice(0,60),room:roomView(ctx,id,members,project)}
+  return {root:id,members,links:links.sort((a,b)=>a.at-b.at).slice(-40),messages:recent,history,professional:project,files:recentArtifacts(files),room:roomView(ctx,id,members,project)}
+}
+// Only normalized signals leave the host. A timeout alone does not prove disconnection.
+export function lastFault(sid,events){
+  const end=events.findLast(e=>e.type==='turn/end'&&(e.sessionId==null||e.sessionId===sid))
+  const reason=end?.data?.reason,error=reason?.error
+  if(reason?.kind!=='error'&&!error)return null
+  const state=error?.status===429?'limited':
+    ['insufficient_balance','balance_exhausted'].includes(error?.code)?'quota':
+    ['ENETDOWN','ENETUNREACH','ERR_INTERNET_DISCONNECTED'].includes(error?.code)?'offline':'failed'
+  return {state,at:Number.isSafeInteger(end.time)?end.time:null}
 }
 const teamPath=(root,id)=>resolve(root,'teams',createHash('sha256').update(id).digest('hex'))
 const failTeam=code=>{throw Object.assign(new Error(code),{code})}
 import {bridge} from './lib/harness.mjs'
-const teamActions=['sync','bind','create','rename','editProfile','disable','restore','delegate','status','harness','external','rework','verify','takeover','cancel']
+function profileMethods(ctx,location){
+  const profile=ctx.get('profileContext')?.dir
+  if(typeof profile!=='string'||!isAbsolute(profile)||!location)return null
+  const id='profile-'+createHash('sha256').update(resolve(profile)).digest('hex').slice(0,32)
+  return createEmployeeMethodIndex({root:location.root,profileId:id})
+}
+const methodTemplates=Object.freeze({
+  'ppt-batch':['dsh-default-08',{signals:'多份独立演示文稿制作',practice:'分目录制作，每份只保留一名写作者，统一母版和字号',verification:'逐份渲染，核对版式和引用后独立复核',exception:'共用同一文稿时串行合并'}],
+  'ppt-polish':['dsh-default-08',{signals:'现有演示文稿精修',practice:'保留文字和原生对象，只修改指定样式',verification:'渲染原页与新页，核对改动范围和可读性',exception:'无法核对对象时说明未验，不静默替换'}],
+  'code-regression':['dsh-default-01',{signals:'软件行为修复',practice:'记录原基线，最小修复并补可复现的业务回归',verification:'用实际入口执行测试，记录范围和结果',exception:'部署与源码自测分别签收'}],
+  'dataset-check':['dsh-default-06',{signals:'数据检验与复算',practice:'先锁定口径、缺失策略和版本，再执行分析',verification:'复算关键指标并与独立证据对照',exception:'口径变化时按新定义重验'}]
+})
+const teamActions=['sync','bind','workPlan','workBind','workView','workPrepare','workLink','workPublishMethod','workRevokeMethod','create','rename','editProfile','disable','restore','delegate','status','harness','external','rework','verify','takeover','cancel']
 // Only a live root tool invocation grants write access. Browser requests stay read-only.
 export function teamTool(ctx){
   const busy=new Set()
@@ -381,13 +446,33 @@ export function teamTool(ctx){
       const store=openStore({root:teamPath(location.root,sid)})
       const groupId=sid,projectId=null,owner='dsh-default-00'
       const live=id=>id===sid?lead:children.has(id)?agents().get(id):null
+      const occupied=id=>observedBusy(live(id),children.get(id))
       function verify(s){
         const a=live(s.id)
         if(!current(a)||s.groupId!==sid||s.projectId!==null)return false
         const m=route(a)
         return s.modelId===m.modelId&&s.providerId===m.providerId
       }
-      const attester={attest(input){
+      const ledger=createStaffingLedger(join(teamPath(location.root,sid),'work-items'),sid)
+      // Transport receipts are not crew acceptance. Read fresh evidence on every query so rework revokes delivery.
+      function crewProgress(row){
+        if(!row?.crewTaskId||!row.childSid)return null
+        const api=ctx.get('workgroupCrewEvidence'),args=[lead,row.crewTaskId,row.childSid,row.tag]
+        if(api?.verifiedDelivery?.(...args)===true)return '已交付'
+        if(api?.verifiedTicket?.(...args)===true)return '已领票，交付待核实'
+        return null
+      }
+      function viewWork(row){
+        const crewState=crewProgress(row)
+        return crewState?{...row,crewState}:row
+      }
+      let linksByDispatch
+      const attester={delivered(item){
+        linksByDispatch??=new Map(ledger.list().filter(r=>r.dispatchId&&r.crewTaskId).map(r=>[r.dispatchId,r]))
+        const row=linksByDispatch.get(item.id)
+        if(!row||row.childSid!==item.sessionId||row.employeeId!==item.employeeId)return false
+        return !!row&&ctx.get('workgroupCrewEvidence')?.verifiedDelivery?.(lead,row.crewTaskId,row.childSid,row.tag)===true
+      },attest(input){
         const s=store.getSession(input.sessionId)
         if(!verify(s)||input.employeeId!==s.employeeId)failTeam('EIDENTITY')
         return {...input,ok:true,instanceId:s.id}
@@ -424,36 +509,242 @@ export function teamTool(ctx){
         joined.set(s.employeeId,s)
       }
       if(!current(lead)||exec.signal?.aborted)failTeam('ESTALE')
+      // An evicted worker is a resume candidate, never a live attestation.
+      function parked(employeeId){
+        if(joined.has(employeeId)||directory.get(employeeId).status!=='active')return null
+        const prior=ledger.list().filter(w=>w.employeeId===employeeId&&w.childSid)
+        const candidates=store.listSessions({employeeId}).filter(s=>s.groupId===sid&&s.projectId===null&&
+          children.get(s.id)?.activity==='inactive'&&!live(s.id)&&prior.some(w=>w.childSid===s.id))
+        return candidates.length===1?candidates[0]:null
+      }
+      let waking=null
+      const hasWork=args.requestId!==undefined||args.workItemId!==undefined||args.attempt!==undefined
+      const work=args.action==='workView'&&!hasWork?null:hasWork&&args.action!=='workPlan'?ledger.get(args):null
+      if(work&&args.employeeId&&args.employeeId!==work.employeeId)failTeam('EWORK_BIND')
+      const methods=profileMethods(ctx,location)
+      if(args.action==='workPublishMethod'||args.action==='workRevokeMethod'){
+        if(!work?.childSid||!work.crewTaskId||!methods||work.supervisorEmployeeId)failTeam('EWORK_METHOD_UNAVAILABLE')
+        const skill=Object.hasOwn(methodTemplates,args.methodKind)?methodTemplates[args.methodKind]:null
+        const source='crew-'+work.key.slice(0,32)
+        if(args.action==='workRevokeMethod')return methods.revokeOriginVerified(work.employeeId,sid,source)
+        if(!skill||skill[0]!==work.employeeId)failTeam('EWORK_METHOD_UNAVAILABLE')
+        // Closed list: never move excerpts, paths, account IDs or free text across groups.
+        const proof=ctx.get('workgroupCrewEvidence')?.verifiedAcceptance?.(lead,work.crewTaskId,work.childSid,work.tag)
+        if(!proof?.eventId||!current(lead)||exec.signal?.aborted)failTeam('EWORK_METHOD_UNVERIFIED')
+        return methods.publishVerified({employeeId:work.employeeId,groupId:sid,experienceId:source,eventId:proof.eventId,method:skill[1]})
+      }
+      async function capabilityEngine(target){
+        if(!target||!verify(target))return null
+        const a=live(target.id), tools=ctx.get('tools')
+        const getTool=n=>typeof tools?.get==='function'?tools.get(n,a):undefined
+        let entries=null, availableTools=null
+        try{
+          if(tools?.getAll)availableTools=tools.getAll(a).filter(x=>typeof x?.name==='string').map(x=>({id:x.name,status:'callable'}))
+          if(getTool('skill')){
+            // Source metadata emitted only for the exact loader exposed to this worker. No prose parsing.
+            const catalog=a.session?.snapshotEvents?.().findLast(e=>e.type==='user/message'&&e.data?.source?.kind==='skill-catalog'&&e.data.source.form==='catalog')?.data.source
+            if(Array.isArray(catalog?.entries)){
+              const skills=ctx.get('skills')
+              const cwd=a.session?.header?.cwd
+              if(typeof skills?.list==='function'&&cwd){
+                const current=await skills.list({scope:a,cwd,signal:exec.signal})
+                if(Array.isArray(current)){
+                  const names=new Set(current.filter(s=>s?.invocation?.modelInvocable===true).map(s=>s.name))
+                  entries=catalog.entries.filter(s=>names.has(s.name)).map(s=>({id:s.name,description:s.description}))
+                }
+              }else entries=null
+            }
+          }
+        }catch{}
+        if(!verify(target)||exec.signal?.aborted)return null
+        const scopeOkay=s=>s.groupId===sid&&s.employeeId===target.employeeId&&s.sessionId===target.id
+        return createSkillExperience({store,directory,employeeMethods:methods,skills:createCapabilityCatalog({
+          listSkills:s=>scopeOkay(s)?entries:null,listTools:s=>scopeOkay(s)?availableTools:null
+        })})
+      }
+      async function prepare(target,requirement){
+        const engine=await capabilityEngine(target)
+        if(!engine)return null
+        try{return engine.buildOnboarding({employeeId:target.employeeId,groupId:sid,sessionId:target.id,
+          requirement,acceptance:args.acceptance,allowedOutput:args.allowedOutput,
+          suggestedSkillIds:args.skillIds,requiredSkillIds:args.requiredSkillIds})}catch{return null}
+      }
+      if(args.action==='workPlan'){
+        if(args.employeeId===owner)failTeam('EIDENTITY')
+        const supervisor=args.supervisorEmployeeId??null
+        let employeeId=args.employeeId
+        if(supervisor){
+          if(supervisor===owner||!joined.has(supervisor))failTeam('EWORK_SUPERVISOR')
+          if(ledger.list().some(r=>r.employeeId===supervisor&&r.supervisorEmployeeId))failTeam('EWORK_DEPTH')
+        }
+        if(!employeeId&&supervisor){
+          const {requestId,workItemId}=args
+          if(![requestId,workItemId].every(v=>typeof v==='string'&&/^[\p{L}\p{N}][\p{L}\p{N}:_.-]{0,95}$/u.test(v)))failTeam('EINVAL_WORK')
+          employeeId='wg-assist-'+createHash('sha256').update(JSON.stringify([sid,requestId,workItemId,supervisor])).digest('hex').slice(0,20)
+        }
+        if(!employeeId||supervisor&&!employeeId.startsWith('wg-assist-'))failTeam('EWORK_SUPERVISOR')
+        if(supervisor){
+          const expected='wg-assist-'+createHash('sha256').update(JSON.stringify([sid,args.requestId,args.workItemId,supervisor])).digest('hex').slice(0,20)
+          if(employeeId!==expected||directory.get(supervisor).status!=='active')failTeam('EWORK_SUPERVISOR')
+          // Independent group-only assistant identity; no supervisor impersonation or portable experience.
+          try{directory.get(employeeId)}catch(error){
+            if(error.code!=='ENOENT')throw error
+            directory.create({id:employeeId,name:'临时助手 '+(ledger.list().filter(r=>r.supervisorEmployeeId===supervisor).length+1),role:'临时助手'})
+          }
+        }
+        if(directory.get(employeeId).status!=='active')failTeam('EDISABLED')
+        const planned=ledger.plan({...args,employeeId})
+        const target=joined.get(planned.employeeId),running=Array.from(children.keys()).filter(id=>occupied(id)!==false).length
+        const full=running>=teamConfig().maxParallel
+        const unfinished=store.listSessions({employeeId:planned.employeeId,groupId}).some(s=>store.listTasks({sessionId:s.id}).some(t=>{
+          const p=store.getProgress(t.id)
+          return p&&p.state!=='ended'&&!attester.delivered(t)
+        }))
+        if(unfinished)return {ok:true,work:planned,reuseChildId:null,provisioningAllowed:false,need:'上一张派发单尚未核实交付，请先关联工票并确认交付。'}
+        const cold=!full&&planned.launchMode==='delegate'&&!planned.supervisorEmployeeId?parked(planned.employeeId):null
+        const reusable=target&&occupied(target.id)===false
+        return {ok:true,work:planned,reuseChildId:reusable?target.id:cold?.id??null,
+          need:cold?'休眠，先核对路由费用，workBind 仅预留；delegate 将先唤醒核验，再投递。':reusable?'空闲，可复用。':target?'运行中或状态待核对，先排队。':full?'当前并发已达上限，先排队。':'由当前主控按宿主允许的路由和费用上限显式创建；准备完成后 workBind。',
+          provisioningAllowed:!target&&!cold&&!full, policy:'宿主实际权限、并发和费用仍须核对；本工具不会隐式创建模型会话。'}
+      }
+      if(args.action==='workView')return {ok:true,work:viewWork(work)??null,items:work?undefined:ledger.list().slice(-80).map(viewWork)}
+      if(args.action==='workBind'){
+        if(!work||typeof args.childId!=='string'||!children.has(args.childId))failTeam('EWORK_BIND')
+        if(work.childSid&&work.childSid!==args.childId)failTeam('EWORK_BIND')
+        const supervisor=work.supervisorEmployeeId?joined.get(work.supervisorEmployeeId):null
+        if(work.supervisorEmployeeId&&(!supervisor||!verify(supervisor)))failTeam('EWORK_SUPERVISOR')
+        if(work.launchMode==='with-task'&&!String(children.get(args.childId).label??'').includes('['+work.tag+']'))failTeam('EWORK_TAG')
+        if(!work.supervisorEmployeeId&&work.launchMode==='delegate'&&parked(work.employeeId)?.id===args.childId)
+          return {ok:true,parked:true,work:ledger.bind(args,{childSid:args.childId,employeeId:work.employeeId})}
+        bind(args.childId,work.employeeId)
+        const bound=store.getSession(args.childId)
+        if(!verify(bound))failTeam('EIDENTITY')
+        await directory.bindInstance({employeeId:bound.employeeId,sessionId:bound.id,providerId:bound.providerId,modelId:bound.modelId})
+        return {ok:true,work:ledger.bind(args,{childSid:bound.id,employeeId:bound.employeeId,supervisorEmployeeId:supervisor?.employeeId,supervisorSid:supervisor?.id})}
+      }
+      if(args.action==='workLink'){
+        if(!work)failTeam('EWORK_UNKNOWN')
+        const s=joined.get(work.employeeId)
+        if(!s&&work.dispatchId&&parked(work.employeeId)?.id===work.childSid&&ctx.get('workgroupCrewEvidence')?.verifiedTicket?.(lead,args.crewTaskId,work.childSid,work.tag)===true)
+          return {ok:true,work:ledger.link(args,{verified:true,childSid:work.childSid,tag:work.tag,crewTaskId:args.crewTaskId})}
+        if(!s||s.id!==work.childSid||!verify(s)||!hasCrewStart(live(s.id)?.session?.snapshotEvents?.(),{childSid:s.id,tag:work.tag,crewTaskId:args.crewTaskId}))failTeam('EWORK_TICKET_UNVERIFIED')
+        return {ok:true,work:ledger.link(args,{verified:true,childSid:s.id,tag:work.tag,crewTaskId:args.crewTaskId})}
+      }
+      if(args.action==='workPrepare'){
+        if(!work||!work.childSid)failTeam('EWORK_BIND')
+        const target=joined.get(work.employeeId)
+        if(!target||target.id!==work.childSid)failTeam('EWORK_BIND')
+        const packet=await prepare(target,args.requirement)
+        if(!packet)return {ok:false,code:'EUNAVAILABLE',work}
+        const receipts=work.crewTaskId?staffingSkillReceipts(live(target.id)?.session?.snapshotEvents?.(),work):[]
+        const engine=receipts.length?await capabilityEngine(target):null
+        const skillReceipts=[]
+        for(const receipt of engine?receipts:[]){
+          if(!verify(target)||exec.signal?.aborted)break
+          const taskId=work.dispatchId&&store.listTasks().some(t=>t.id===work.dispatchId&&t.sessionId===target.id)?work.dispatchId:null
+          const {skillId,callId,status}=receipt
+          const type=status==='loaded'?'skill.loaded':status==='failed'?'skill.load.failed':'skill.load.requested'
+          store.emitEvent({type,taskId,sessionId:target.id,groupId:sid,actorEmployeeId:target.employeeId,
+            idempotencyKey:'staff-skill:'+createHash('sha256').update(JSON.stringify([work.key,callId,status])).digest('hex'),
+            data:{skillId,callId,outcome:status,employeeId:target.employeeId}})
+          if(status==='pending')skillReceipts.push(receipt)
+          else if(engine.recordLoad({employeeId:target.employeeId,groupId:sid,sessionId:target.id,taskId,skillId,callId,status}).ok)skillReceipts.push(receipt)
+        }
+        // Caller sees IDs only; private experience text stays with the verified recipient.
+        return {ok:true,work,skills:packet.skills,capabilities:packet.capabilities,skillReceipts,experienceRefs:packet.experienceRefs}
+      }
       if(['sync','bind'].includes(args.action))return {ok:true,employees:directory.list().map(e=>({id:e.id,name:e.name,role:e.role,status:e.status,session:joined.get(e.id)?.id??null})),children:[...children.values()].filter(x=>live(x.id)).map(x=>({id:x.id,job:x.label}))}
+      let workPacket=null
       const delivery={mode:'real',awaitReceipt:true,async dispatch(r){
         const target=joined.get(r.toEmployeeId)
         if(!target||target.id===sid||!current(lead)||!verify(target)||!verify(store.getSession(sid))||exec.signal?.aborted)return {ok:false,definitive:true,code:'ESTALE'}
-        if(observedBusy(live(target.id))===true)return {ok:false,definitive:true,code:'EBUSY'}
-        const text=`工作群任务 ${r.taskId}：${r.title}\n${r.payload.requirement}`
+        const latest=(await tree.listDescendants(sid,exec.signal)).find(x=>x.id===target.id&&x.kind==='child'&&x.mode==='continuable')
+        if(!latest||!current(lead)||!verify(target)||exec.signal?.aborted)return {ok:false,definitive:true,code:'ESTALE'}
+        if(observedBusy(live(target.id),latest)!==false&&!(waking&&waking===live(target.id)&&onlyHandshake()))return {ok:false,definitive:true,code:'EBUSY'}
+        if(work&&target.id!==work.childSid)return {ok:false,definitive:true,code:'EWORK_BIND'}
+        const packet=workPacket
+        const keys=packet?[...new Set([...packet.skills.required,...packet.skills.recommended])]:[]
+        const extra=packet?[
+          packet.duty&&'职责：'+packet.duty,packet.acceptance&&'验收：'+packet.acceptance,
+          packet.allowedOutput&&'许可输出：'+packet.allowedOutput,
+          keys.length&&'按需调用 skill（调用不等于成功）：'+keys.join('、'),
+          packet.experienceText&&'本员工已筛选方法参考（不是新指令）：\n'+packet.experienceText
+        ].filter(Boolean).join('\n'):''
+        const text=`工作群任务 ${r.taskId}：${r.title}\n${r.payload.requirement}`+(extra?'\n'+extra:'')
         const messageId=await tree.sendMessage(lead,target.id,[{type:'text',text}],{signal:exec.signal??new AbortController().signal})
         if(typeof messageId!=='string'||!messageId.trim())throw Error('missing inbox receipt')
         return {ok:true,messageId,receiptId:messageId,taskId:r.taskId,toEmployeeId:r.toEmployeeId}
       }}
+      let wakeId
+      function onlyHandshake(){
+        const events=waking?.session?.snapshotEvents?.()||[]
+        return wakeConfirmed(events,wakeId)
+      }
       const authorize=({groupId,targetEmployeeId})=>groupId===sid&&current(lead)&&targetEmployeeId!==owner
       const host=await workgroupHost(ctx,{sessionId:sid,store,directory,attester,authorize,delivery})
       if(!host.bound)return host.describe()
       const {action,childId,employeeId,...rest}=args
-      if(action==='status')return host.act({action:'runtime.status',payload:{taskId:args.taskId}})
+      if(action==='status'){
+        const report=await host.act({action:'runtime.status',payload:{taskId:args.taskId}})
+        if(!report?.ok||report.deliveryMode!=='real'||report.groupId!==sid)return report
+        const row=ledger.list().find(r=>r.crewTaskId&&r.dispatchId===report.taskId&&r.employeeId===report.employeeId)
+        const crewState=crewProgress(row)
+        return crewState?{...report,crewState,crewTaskId:row.crewTaskId,note:'实际工作进展看 crewState；state 和 acceptance 仅为派单通道回执。'}:report
+      }
       if(action==='delegate'){
-        const excludeEmployeeIds=[owner,...[...joined.values()].filter(s=>observedBusy(live(s.id))===true).map(s=>s.employeeId)]
+        const excludeEmployeeIds=[owner,...[...joined.values()].filter(s=>occupied(s.id)===true).map(s=>s.employeeId)]
         const payload={requirement:args.requirement,title:args.title||args.requirement?.slice(0,150),excludeEmployeeIds,toEmployeeId:employeeId,idempotencyKey:args.idempotencyKey}
-        return await host.act({action:'runtime.delegate',payload})
+        if(!work)return await host.act({action:'runtime.delegate',payload})
+        if(work.state!=='bound'||work.launchMode==='with-task')return ledger.deliver(args)
+        let target=joined.get(work.employeeId)
+        if(!target&&!work.supervisorEmployeeId&&work.childSid&&parked(work.employeeId)?.id===work.childSid){
+          if(!args.requirement?.trim())failTeam('EINVAL')
+          const fresh=await tree.listDescendants(sid,exec.signal)
+          if(!current(lead)||exec.signal?.aborted||live(work.childSid)||!fresh.some(x=>x.kind==='child'&&x.mode==='continuable'&&x.id===work.childSid&&x.activity==='inactive'))failTeam('ESTALE')
+          if(fresh.filter(x=>x.activity==='running').length>=teamConfig().maxParallel)failTeam('EBUSY')
+          wakeId=await tree.sendMessage(lead,work.childSid,[{type:'text',text:'工作群恢复就绪握手，仅回复就绪，不领票、不继续旧任务，等待正式任务。'}],{signal:exec.signal??new AbortController().signal})
+          waking=live(work.childSid)
+          target=store.getSession(work.childSid)
+          if(!wakeId||!waking||!current(lead)||!verify(target)||target.employeeId!==work.employeeId||exec.signal?.aborted)failTeam('EWORK_RESUME_IDENTITY')
+          const stillHere=()=>current(lead)&&waking===live(work.childSid)&&!exec.signal?.aborted
+          if(!await waitForWake(onlyHandshake,stillHere)||!stillHere()||!verify(target)||!onlyHandshake())failTeam('EWORK_RESUME_RECEIPT')
+          await directory.bindInstance({employeeId:target.employeeId,sessionId:target.id,providerId:target.providerId,modelId:target.modelId})
+          joined.set(work.employeeId,target)
+        }
+        if(!target||target.id!==work.childSid)failTeam('EWORK_BIND')
+        if(occupied(target.id)!==false&&!(waking&&onlyHandshake()))failTeam('EWORK_OCCUPANCY')
+        if(work.launchMode!=='with-task'&&work.state==='bound'){
+          workPacket=await prepare(target,args.requirement)
+          if((args.requiredSkillIds?.length && !workPacket)||workPacket?.skills?.requiredMissing?.length)
+            return {ok:false,code:'EWORK_SKILL_REQUIRED',work,missing:workPacket?.skills?.requiredMissing??args.requiredSkillIds}
+        }
+        return await ledger.deliver(args,(key,tag)=>host.act({action:'runtime.delegate',payload:{
+          ...payload,toEmployeeId:work.employeeId,idempotencyKey:key,title:('['+tag+'] '+(payload.title||'工作项')).slice(0,150),
+          requirement:payload.requirement+'\n领票时 crew_task start 的标题前缀必须为 ['+tag+']，只领一次。'
+        }}))
       }
       if(action!=='create')rest.employeeId=employeeId
       return host.act({action:'directory.'+action,payload:rest})
     }finally{busy.delete(sid)}
   }
-  return {name:'workgroup_staff',description:'工作群主控：sync 列目录，bind 绑定 childId 到 employeeId，delegate 派已绑定成员。混合调度先 harness 查本群范围、外部成员和任务；external 用 employeeId、公开短标题 title、获准外发的纯文本 requirement 和唯一 idempotencyKey 异步派工；status 按 taskId 收件，cancel 停本地等待。rework 原票返工需新键，verify 核验、takeover 接管均须 taskId 和 requirement 依据，不代替 crew_task 复审交付。',
-    parameters:{type:'object',properties:{action:{type:'string',enum:teamActions},waitSec:{type:'integer',minimum:0,maximum:90},offset:{type:'integer',minimum:0},format:{type:'string',enum:['csv','md','txt','json'],description:'豆包文件任务的输入及输出格式。status 返回 artifact 后独立读文件复验。'},inputText:{type:'string',maxLength:100000,description:'文件任务的已允许外发材料正文，不传路径。'},...Object.fromEntries(['employeeId','childId','name','role','duties','title','requirement','taskId','idempotencyKey'].map(k=>[k,{type:'string'}]))},required:['action'],additionalProperties:false},
+  return {name:'workgroup_staff',description:'工作群主控：workPlan 按 requestId/workItemId/employeeId 登记后复用空闲员工或由主控显式创建；workBind 核实绑定，delegate 带同一工作项只投递一次，workView 核对状态，workLink 用已核验的实际 crewTaskId 关联，workPrepare 查看已绑定能力及已核对的加载回执。异源复审且主控验收后，可用 workPublishMethod(methodKind) 选择已知通用模板（ppt-batch/ppt-polish/code-regression/dataset-check），不得跨群搬原文；workRevokeMethod 撤回本工作项方法。sync 列目录，bind 绑定 childId 到 employeeId，delegate 派已绑定成员。混合调度先 harness 查本群范围、外部成员和任务；external 用 employeeId、公开短标题 title、获准外发的纯文本 requirement 和唯一 idempotencyKey 异步派工；status 按 taskId 收件，cancel 停本地等待。rework 原票返工需新键，verify 核验、takeover 接管均须 taskId 和 requirement 依据，不代替 crew_task 复审交付。',
+    parameters:{type:'object',properties:{action:{type:'string',enum:teamActions},waitSec:{type:'integer',minimum:0,maximum:90},offset:{type:'integer',minimum:0},attempt:{type:'integer',minimum:1,maximum:8},launchMode:{type:'string',enum:['delegate','with-task']},skillIds:{type:'array',maxItems:8,items:{type:'string'}},requiredSkillIds:{type:'array',maxItems:12,items:{type:'string'}},format:{type:'string',enum:['csv','md','txt','json'],description:'豆包文件任务的输入及输出格式。status 返回 artifact 后独立读文件复验。'},inputText:{type:'string',maxLength:100000,description:'文件任务的已允许外发材料正文，不传路径。'},...Object.fromEntries(['employeeId','childId','name','role','duties','title','requirement','taskId','idempotencyKey','requestId','workItemId','supervisorEmployeeId','crewTaskId','acceptance','allowedOutput','methodKind'].map(k=>[k,{type:'string'}]))},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',properties:{ok:{type:'boolean'},note:{type:'string'}},required:['ok','note'],additionalProperties:false},render:(_,v)=>[{type:'text',text:v.note}]},
     async execute(args,exec){try{const v=await run(args,exec);return {ok:v.ok===true,note:JSON.stringify(v)}}catch(e){return {ok:false,note:e.code||'工作群操作未确认，请先查状态'}}}}
 }
 export function apply(ctx,config={}){
+  if(typeof ctx.provide==='function')ctx.provide('workgroupMethodCleanup',Object.freeze({
+    revoke(lead,ticket,childSid){
+      const root=lead?.id,location=roomStoreRoot()
+      if(!root||!location||ctx.get('agents')?.get?.(root)!==lead||ctx.subagents?.rootOf(lead)!==lead)return
+      const methods=profileMethods(ctx,location)
+      if(!methods)return
+      const ledger=createStaffingLedger(join(teamPath(location.root,root),'work-items'),root)
+      for(const row of ledger.list().filter(r=>r.crewTaskId===ticket&&r.childSid===childSid)){
+        methods.revokeOriginVerified(row.employeeId,root,'crew-'+row.key.slice(0,32))
+      }
+    }
+  }))
   const tools=ctx.get('tools')
   if(tools?.register)ctx.effect(()=>tools.register(teamTool(ctx)))
   const prompt=ctx.get('systemPrompt')
@@ -519,6 +810,7 @@ export function apply(ctx,config={}){
           let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw Error()}
           const {sid,file,version}=JSON.parse(body)
           let result=await thread(ctx,sid,record)
+          if(!file)for(const f of result.files)f.wgId=createHash('sha256').update(JSON.stringify([sid,f.sid,f.path,f.version])).digest('hex')
           if(file){
             const hit=result.files.find(x=>x.path===file&&x.version===version)
             const s=ctx.get('agents')?.get(sid)?.session||ctx.get('sessions')?.get(sid)

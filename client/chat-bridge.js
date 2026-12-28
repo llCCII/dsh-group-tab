@@ -542,7 +542,7 @@ export function createChatBridge({ React, composer, messageModel, chatList } = {
         hideGroupId: true,
         cards: p.cards,
         updates: p.updates?.(insertMentionMember),
-        title: (p.groupTitle != null && String(p.groupTitle).trim()) ? String(p.groupTitle).trim() : (p.g && p.g.title ? String(p.g.title) : '群聊'),
+        title: (p.groupTitle != null && String(p.groupTitle).trim()) ? String(p.groupTitle).trim() : (p.g && p.g.title ? String(p.g.title) : '会议室'),
         messages,
         newCount,
         follow,

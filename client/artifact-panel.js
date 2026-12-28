@@ -424,6 +424,12 @@ export function createArtifactPanel(React) {
       setStatusState({ ...next, groupId: req.groupId, epoch: req.epoch, key: req.key || null });
     }
 
+    React.useEffect(() => {
+      if (!p.previewId) return;
+      const hit = validEntries.find(e => e.file.wgId === p.previewId);
+      if (hit) startPreview(hit);
+    }, [gid, p.previewId]);
+
     function startPreview(entry) {
       const fn = callbacks.preview;
       if (typeof fn !== 'function') return;

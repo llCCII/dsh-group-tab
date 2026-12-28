@@ -57,7 +57,6 @@
       plan.missing?.length?h('p',{role:'status'},'未发现技能：'+plan.missing.join('、')):null,
       plan.flowName?button('恢复自动规划',async()=>{await applyTemplate(null);report('已恢复自动规划。')},!applyTemplate):null,
       group('计划分工（非执行记录）',stages.length?stages.map(stageInfo):planned.length?planned.map(s=>[str(s.name),arr(s.skills).join('、')].filter(Boolean).join(' · ')):roles.map(str),'尚无计划分工。'),
-      group('实际任务单',tasks.map(t=>[str(t.title)||'未命名任务',str(t.state)||'状态未上报',who(t.ownerId)].filter(Boolean).join(' · ')),'暂无实际任务单。'),
       group('成员步骤',members.map(m=>h('div',null,who(m.sid)||'成员',m.planSource==='assignment'?' · 已分配，等待上报':m.live?' · 运行中':' · 当前未运行',h('ul',null,m.steps.list.map((s,i)=>h('li',{key:i},[str(s.labelZh)||str(s.label)||'未命名步骤',m.planSource==='assignment'?'待上报':({in_progress:m.live?'进行中':'停在此步',pending:'待处理',completed:'已完成'})[s.status]||'状态未上报'].join(' · ')))))), '暂无已记录的成员步骤。'),
       h('details',null,h('summary',null,'模板库 · '+all.length+' 个'),h('p',null,'保存时只保留阶段、公开岗位、已知技能和依赖；不保存成员、任务正文或会话信息。'),
         h('label',null,'选择模板 ',h('select',{value:current.name,onChange:e=>{select(e.target.value);setJSON('');report('')}},all.map(t=>h('option',{key:t.name,value:t.name},t.name)))),
@@ -71,4 +70,3 @@
         button('导入 JSON',()=>{if(new TextEncoder().encode(json).length>16384)throw Error('模板超过 16 KiB。');add(JSON.parse(json));setJSON('')},!json.trim())),
       h('p',{role:'status','aria-live':'polite'},msg))
   }
-

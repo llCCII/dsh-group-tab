@@ -1,11 +1,12 @@
 import {readFileSync,writeFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {join} from 'node:path'
+import {execFileSync} from 'node:child_process'
 const root=fileURLToPath(new URL('.',import.meta.url))
 const read=name=>readFileSync(join(root,'client',name+'.js'),'utf8')
-const components=['composer','message-model','chat-list','session-time','timeline','member-panel','chat-bridge','session-list','artifact-panel']
+const components=['wg1','office','composer','message-model','chat-list','session-time','timeline','member-panel','chat-bridge','session-list','artifact-panel','task-board']
 const modules=components.map(name=>{
-  const source=read(name),key=name.replace(/-(.)/g,(_,c)=>c.toUpperCase())
+  const source=read(name).replace(/^import \{taskSummary,workBrief\} from '\.\/brief\.js'$/m,()=>read('brief')),key=name.replace(/-(.)/g,(_,c)=>c.toUpperCase())
   const properties=[...source.matchAll(/^export (?:const|function) (\w+)/gm)].map(m=>m[1])
   const main=source.match(/^export default (?:function )?(\w+)/m)?.[1]
   if(main)properties.push(main,'default:'+main)
@@ -13,6 +14,10 @@ const modules=components.map(name=>{
   if(/^export |^import /m.test(body))throw Error(name)
   return `${key}:(()=>{\n'use strict';\n${body}\nreturn Object.freeze({${properties.join(',')}})})()`
 })
+for(const [name,key] of [['ds-core','dsCore'],['dumate-scene','dumateScene']]){
+  const code=execFileSync('bun',['build',`client/${name}/index.mjs`,'--format=cjs','--target=browser'],{cwd:root,encoding:'utf8'})
+  modules.push(`${key}:(()=>{const module={exports:{}};\n${code}\nreturn module.exports})()`)
+}
 const extensions=process.argv.includes('--generic')?[]:['modeling','teaching']
 const shell=read('room-shell').replace(/\/\* flow:(\w+) \*\//g,(_,id)=>id==='universal'||extensions.includes(id)?read(id):'')
 if(shell.split('/* MODULES */').length!==2)throw Error('missing module boundary')

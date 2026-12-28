@@ -1,6 +1,6 @@
 {
   "name": "dsh-workgroup-room3",
-  "version": "3.0.0-rc.10",
+  "version": "3.0.0-rc.27",
   "private": true,
   "description": "DSH 中文工作群：查看多智能体职责、任务进度和协作简报",
   "type": "module",
@@ -18,10 +18,15 @@
   "files": [
     "test/*.test.mjs",
     "build-client.mjs",
+    "docs/example-review.svg",
     "client/room-shell.js",
+    "client/wg1.js",
+    "client/ds-core/",
+    "client/dumate-scene/",
     "client/modeling.js",
     "client/teaching.js",
     "client/universal.js",
+    "client/task-board.js",
     "lib/providers.mjs",
     "lib/harness.mjs",
     "index.js",
@@ -41,6 +46,8 @@
     "lib/room-projection.mjs",
     "lib/workgroup-runtime.mjs",
     "lib/directory-actions.mjs",
+    "client/office.js",
+    "client/brief.js",
     "client/composer.js",
     "client/message-model.js",
     "client/chat-list.js",
@@ -50,7 +57,8 @@
     "client/chat-bridge.js",
     "client/session-list.js",
     "client/artifact-panel.js",
-    "lib/team.mjs"
+    "lib/team.mjs",
+    "lib/staffing-ledger.mjs"
   ],
   "dsh": {
     "bundle": {

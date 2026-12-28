@@ -5,7 +5,7 @@ import {withTrace} from '../client/artifact-panel.js'
 import {teamConfig} from '../lib/team.mjs'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-test('首次异步同步后外部成员建议进入工作群，五栏可切换',async()=>{
+test('首次异步同步后外部成员建议进入工作群，六栏可切换',async()=>{
  let def,tab,i=0;const effects=[],state=[],win=new EventTarget()
  win.__ModuleLoader__={load:x=>def=x}
  const data={thread:{messages:[],members:[],files:[]},crew:{root:'s',chat:[],tasks:[],members:[],plan:{}},harness:{scope:'mixed',members:[{id:'x',name:'测试员',advice:'样本建议'}],tasks:[]}}
@@ -16,7 +16,16 @@ test('首次异步同步后外部成员建议进入工作群，五栏可切换',
  def.factory(()=>React).apply({get:()=>({list:{getSnapshot:()=>({byId:{s:{id:'s',title:'样本'}}})}}),plugin:x=>x.apply({effect:f=>f(),betterSidebar:sidebar})})
  const app=tab.component({sessionId:'s'}),thread=app.type(app.p).children.at(-1);state.length=effects.length=0
  const render=()=>{i=0;return thread.type(thread.p)}
- render();const cleanups=effects.slice().map(fn=>fn());await new Promise(setImmediate)
+ const scene=()=>{ const main=render().children.at(-1);return main.children.find(c=>c?.p?.snapshot&&c.p.page) }
+ const crew=data.crew;data.crew=null
+ let reload;sandbox.setTimeout=fn=>{reload=fn;return 0}
+ assert.match(JSON.stringify(render()),/正在同步群状态/)
+ const cleanups=effects.slice().map(fn=>fn());await new Promise(setImmediate)
+ const first=scene();assert.equal(first.p.page,'工位');assert.equal(first.p.snapshot.readOnly,true)
+ data.crew=crew;win.dispatchEvent(new Event('focus'));await reload()
+ const ready=scene();assert.equal(ready.type,first.type);assert.equal(ready.p.snapshot.readOnly,false)
+ ready.p.ops.openChat();assert.equal(scene().p.page,'会议室')
+ render().children[1].children[0].p.onClick();assert.equal(scene().type,first.type);assert.equal(scene().p.page,'工位')
  for(const button of render().children[1].children){button.p.onClick();const tree=render();if(button.children[0]==='成员')assert.match(JSON.stringify(tree),/样本建议/)}
  for(const off of cleanups)if(typeof off==='function')off()
 })

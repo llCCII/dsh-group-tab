@@ -317,7 +317,7 @@ export async function artifacts(events, cwd, sid) {
         resolved.push(info)
       }
       if (!resolved.length) continue
-      const at = stamp(event) ?? stamp(event) ?? 0
+      const at = stamp(event) ?? 0
       for (const info of resolved) add(info, 'present', at)
     }
 
@@ -352,4 +352,21 @@ export async function artifacts(events, cwd, sid) {
     type: entry.type,
     version: `${entry.info.mtime}-${entry.info.size}`,
   }))
+}
+
+// 每人先取最新一条，再按时间填满余位。超过容量时按最新记录取舍。
+export function recentArtifacts(files, limit = 60) {
+  const sorted = [...files].sort((a,b) => b.at - a.at)
+  const seen = new Set(), keep = new Set()
+  for (const file of sorted) {
+    if (keep.size >= limit) break
+    if (seen.has(file.sid)) continue
+    seen.add(file.sid)
+    keep.add(file)
+  }
+  for (const file of sorted) {
+    if (keep.size >= limit) break
+    keep.add(file)
+  }
+  return sorted.filter(file => keep.has(file)).slice(0, limit)
 }
