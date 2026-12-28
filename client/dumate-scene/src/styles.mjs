@@ -1,6 +1,7 @@
 // 局部作用域样式（全部 .dms- 前缀）。由 ensureStyle() 注入一次；同时作为 scene.css 文本交付。
+export const SCENE_FONT_FAMILY = '"Microsoft YaHei","PingFang SC","Noto Sans SC","Hiragino Sans GB",sans-serif'
 export const SCENE_CSS = `
-.dms-root{position:relative;width:100%;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC","Hiragino Sans GB",sans-serif;color:#fff;line-height:1.25;-webkit-font-smoothing:antialiased;box-sizing:border-box}
+.dms-root{position:relative;width:100%;font-family:${SCENE_FONT_FAMILY};color:#fff;line-height:1.25;-webkit-font-smoothing:antialiased;box-sizing:border-box}
 .dms-root *,.dms-root *::before,.dms-root *::after{box-sizing:border-box}
 .dms-waitlist{color:#e2eafb;background:#141a2c;padding:.4rem .6rem;font-size:13px}
 .dms-waitlist__title{cursor:pointer}
@@ -35,6 +36,16 @@ export const SCENE_CSS = `
 .dms-bubble:hover{background:#fffdf2}
 .dms-bubble--return:hover{background:#ffefec}
 .dms-bubble--pop{animation:dms-pop .18s steps(3)}
+.dms-enc-bubble{box-sizing:border-box;z-index:11;border-radius:calc(5*var(--u));font-family:${SCENE_FONT_FAMILY};font-weight:500;font-kerning:normal;letter-spacing:normal}
+.dms-enc-bubble::after{content:none}
+.dms-enc-line{display:block;white-space:pre}
+.dms-enc-action{display:block;white-space:nowrap;text-decoration:underline}
+.dms-enc-bubble[data-board-encounter]{background:#e7f6e9;border-color:#24554d;color:#183f36}
+.dms-enc-bubble[data-board-encounter]:hover{background:#f2fdf4}
+.dms-enc-tail{width:100%;height:100%;position:absolute;inset:0;pointer-events:none;z-index:10}
+.dms-enc-paper{position:absolute;transform:translate(-50%,-50%) rotate(-13deg);box-sizing:border-box;background:repeating-linear-gradient(#fff7ce 0 24%,#a68863 25% 31%);border:1px solid #644b3e;box-shadow:0 1px 2px #322533;pointer-events:none}
+.dms-actor[data-encounter="receiver"][data-encounter-phase="speak"]{filter:drop-shadow(0 0 calc(3*var(--u)) #80e8cd)}
+.dms-actor[data-encounter="receiver"][data-encounter-phase="transfer"]{filter:drop-shadow(0 0 calc(3*var(--u)) #ffd35c)}
 .dms-typing{display:inline-block;letter-spacing:2px;margin-left:4px;animation:dms-dots 1.1s steps(3) infinite}
 @keyframes dms-dots{from{clip-path:inset(0 66% 0 0)}to{clip-path:inset(0 -20% 0 0)}}
 @keyframes dms-pop{0%{transform:scale(.82)}100%{transform:scale(1)}}

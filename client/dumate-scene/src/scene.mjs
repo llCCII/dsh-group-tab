@@ -13,11 +13,12 @@ import {
   createEngine, hydrate, ingest, prune, activeBubbles, activeTokens, activeStamps,
   topGesture, activeWalk, celebrationView, hasFault, FAULT_STATES, effectKey,
 } from './fx.mjs'
-import { layoutBubbles } from './bubbles.mjs'
+import { layoutBubbles, layoutEncounterBubbles } from './bubbles.mjs'
+import { createEncounters, syncEncounters, encounterFrame, holdEncounter, encounterClock } from './encounters.mjs'
 import {
   tierOf, framesFor, frameAt, jobOf, STATE_LABEL, FILE_STATE_LABEL, formatWait,
 } from './actions.mjs'
-import { ensureStyle } from './styles.mjs'
+import { ensureStyle, SCENE_FONT_FAMILY } from './styles.mjs'
 import { mix } from './theme.mjs'
 
 export const FILE_CHIP_LABEL = {
@@ -284,8 +285,20 @@ export function createScene(React,paint) {
 
   return function Scene(props) {
     const rawView = props ? props.view : null
-    const reducedMotion = !!(props && props.reducedMotion)
+    const queryMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+    const [prefersReduced,setPrefersReduced]=React.useState(()=>queryMotion()?.matches??false)
+    React.useEffect(()=>{
+      const media=queryMotion()
+      if(!media)return undefined
+      const changed=()=>setPrefersReduced(media.matches)
+      changed()
+      media.addEventListener?.('change',changed)
+      return ()=>media.removeEventListener?.('change',changed)
+    },[])
+    const reducedMotion = !!props?.reducedMotion || prefersReduced===true
     const onAction = props && props.onAction
+    const officeEvents = props?.encounters
+    const officeScope = props?.encounterScope ?? props?.view?.encounterScope ?? null
     const view = React.useMemo(() => normView(rawView), [rawView])
     const layout = React.useMemo(() => computeLayout(view), [view])
     const { period } = React.useMemo(() => periodOf(view.now), [view.now])
@@ -308,10 +321,40 @@ export function createScene(React,paint) {
     const engRef = React.useRef(null)
     if (!engRef.current) engRef.current = createEngine()
     const engine = engRef.current
+    const encRef = React.useRef(null)
+    if (!encRef.current) encRef.current = createEncounters()
+    const encounters = encRef.current
     const epochRef = React.useRef(null)
     if (epochRef.current == null) epochRef.current = nowMs()
 
     const [scale, setScale] = React.useState(1)
+    const measureRef=React.useRef(null)
+    // Canvas text metrics come from the same browser font stack as the lines below.
+    if(!measureRef.current&&typeof document!=='undefined'){
+      try{
+        const context=document.createElement('canvas').getContext('2d')
+        if(context){
+          if('fontKerning' in context)context.fontKerning='normal'
+          const seen=new Map()
+          measureRef.current=(text,size)=>{
+            const key=size+'|'+text
+            if(!seen.has(key)){
+              if(seen.size>1200)seen.clear()
+              context.font='500 '+size+'px '+SCENE_FONT_FAMILY
+              seen.set(key,context.measureText(text).width)
+            }
+            return seen.get(key)
+          }
+          measureRef.current.clear=()=>seen.clear()
+        }
+      }catch(_){ /* headless / disabled canvas: conservative metric fallback */ }
+    }
+    React.useEffect(()=>{
+      if(typeof document==='undefined'||!document.fonts?.addEventListener)return undefined
+      const refresh=()=>{measureRef.current?.clear();setTick(nowMs()-epochRef.current)}
+      document.fonts.addEventListener('loadingdone',refresh)
+      return ()=>document.fonts.removeEventListener('loadingdone',refresh)
+    },[])
     const [tick, setTick] = React.useState(0)
     const [hint, setHint] = React.useState(null)
     const [gag, setGag] = React.useState({})
@@ -326,15 +369,33 @@ export function createScene(React,paint) {
     // ---- 每帧数据 ----
     const cs = reducedMotion || hasFault(view) ? null : celebrationView(engine, t)
     const views = buildActorViews(engine, layout, view, t, reducedMotion, period, cs, gag)
-    const visible = views.filter(v=>!v.hidden).map(v=>paint&&v.y<344?{...v,x:v.y<186?officeX(v.x,v.y):deskX(v.x)}:v)
+    const office = encounterFrame(encounters,t,officeEvents,layout.actors,engine.hidden,reducedMotion,officeScope)
+    const visible = views.filter(v=>!v.hidden).map(v=>{
+      const edit=office.actorEdits.get(v.id)
+      if(edit){
+        const pos=edit.move||edit.position?{x:edit.x,y:edit.y}:{x:v.x,y:v.y}
+        const pose=edit.pose==='carry'?(Math.floor(t/155)%2?'carryA':'carryB'):edit.pose==='walk'?(Math.floor(t/155)%2?'walkA':'walkB'):edit.pose||v.pose
+        v={...v,...pos,pose,encounter:edit,...(edit.move?{flags:{},ghost:null}:null)}
+      }
+      if(!paint)return v
+      if(v.encounter?.move){
+        const y=v.y
+        // Blend drawing coordinate bands only between rows; the seat anchors stay unchanged.
+        const low=clamp((y-158)/60,0,1), high=clamp((y-323)/50,0,1)
+        const x=(officeX(v.x,y)*(1-low)+deskX(v.x)*low)*(1-high)+v.x*high
+        return {...v,x}
+      }
+      return v.y<344?{...v,x:v.y<186?officeX(v.x,v.y):deskX(v.x)}:v
+    })
     const posById = new Map(visible.map((v) => [v.id, { x: v.x, y: v.y }]))
     const tokens = reducedMotion ? [] : activeTokens(engine, t)
     const stamps = reducedMotion ? [] : activeStamps(engine, t)
-    const rawBubbles = activeBubbles(engine, t).slice()
+    const officeRefs = new Set((Array.isArray(officeEvents)?officeEvents:[]).map(b=>b?.ref).filter(x=>x!=null).map(String))
+    const rawBubbles = activeBubbles(engine,t).filter(b=>b.msgId==null||!officeRefs.has(String(b.msgId)))
     const wall=Date.now(), clock=nowMs()-epochRef.current
     for(const m of view.members){
       const s=m.signal
-      if(!s||wall>=s.until||rawBubbles.some(b=>b.memberId===m.id&&b.msgId===s.id))continue
+      if(!s||officeRefs.has(String(s.id))||wall>=s.until||rawBubbles.some(b=>b.memberId===m.id&&b.msgId===s.id))continue
       rawBubbles.push({id:'signal:'+m.id+':'+s.id,msgId:s.id,memberId:m.id,kind:s.typing?'typing':'chat',text:s.text,start:clock,dur:s.until-wall})
     }
     const bubbleItems = []
@@ -345,6 +406,15 @@ export function createScene(React,paint) {
       bubbleItems.push({ id: b.id, msgId: b.msgId, fileId: b.fileId, memberId: b.memberId, text: b.text, kind: b.kind, start: b.start, x: p.x, y: p.y - (above ? 20 : 0) })
     }
     const bubbles = layoutBubbles(bubbleItems)
+    const heads = new Map(visible.map(v=>{
+      const seated = !v.encounter?.move && (v.actor.place==='seat'||v.actor.place==='bench')
+      const spriteScale = paint ? (seated?1.52:v.actor.kind==='intern'?1.2:1.4) : 1
+      return [v.id,{x:v.x,y:floorY(v.y)-v.h*spriteScale+8}]
+    }))
+    const liveBubbles = layoutEncounterBubbles(
+      office.bubbles.flatMap(b=>b.board?[{...b,x:paint?460:FURNITURE.meetingScreen.x+FURNITURE.meetingScreen.w/2,y:paint?82:FURNITURE.meetingScreen.y+FURNITURE.meetingScreen.h}]:heads.has(b.memberId)?[{...b,...heads.get(b.memberId)}]:[]),
+      [...heads.values()],paint?720:STAGE.h,scale,measureRef.current,
+    )
 
     // 显示器状态
     const screenOff = (cs && cs.phase === 'exit') || (engine.finale && !cs)
@@ -418,8 +488,31 @@ export function createScene(React,paint) {
     const anyActorAnim = !reducedMotion && visible.some((v) => v.animated)
     const anyTransient = engine.gestures.length > 0 || tokens.length > 0 || stamps.length > 0 || confetti.length > 0 || !!cs ||
       engine.walks.length > 0 || engine.stamps.length > 0 || engine.tokens.length > 0
-    const anyMotion = !reducedMotion && (anyActorAnim || anyTransient)
+    const anyMotion = !reducedMotion && (anyActorAnim || anyTransient || office.live)
     const bubbleKey = rawBubbles.map(b=>b.id+':'+Math.round((b.start+b.dur)/100)).join('|')
+
+    const refreshEncounters = tNow => syncEncounters(encounters,{scope:officeScope,events:officeEvents,actors:layout.actors,hidden:engine.hidden,reduced:reducedMotion,now:tNow})
+    React.useEffect(()=>{
+      if(!Array.isArray(officeEvents))return
+      const time=nowMs()-epochRef.current
+      refreshEncounters(time)
+      setTick(time)
+    },[officeEvents,officeScope,layout,reducedMotion])
+    React.useEffect(()=>{
+      if(!Array.isArray(officeEvents))return
+      const ids=encounters.active.map(x=>x.event.id).join('|')
+      const time=nowMs()-epochRef.current
+      refreshEncounters(time)
+      if(ids!==encounters.active.map(x=>x.event.id).join('|'))setTick(time)
+    },[tick])
+    React.useEffect(()=>{
+      if(!reducedMotion||!office.live)return undefined
+      const time=nowMs()-epochRef.current
+      const remaining=encounters.active.filter(x=>x.heldAt==null).map(x=>x.end-encounterClock(x,time))
+      if(!remaining.length)return undefined
+      const timer=setTimeout(()=>setTick(nowMs()-epochRef.current),Math.max(12,Math.min(...remaining)+15))
+      return ()=>clearTimeout(timer)
+    },[tick,reducedMotion,office.live])
 
     // ---- 副作用（按声明顺序执行：先 ingest 再记位置） ----
     React.useEffect(() => {
@@ -503,7 +596,7 @@ export function createScene(React,paint) {
       if (!el) return undefined
       const measure = () => {
         const cw = el.clientWidth || 720
-        const stageW = Math.max(paint?320:MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE))
+        const stageW = Math.max(paint?(Array.isArray(officeEvents)?1:320):MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE))
         const s = Math.round((stageW / 720) * 1000) / 1000
         setScale((prev) => (Math.abs(prev - s) > 0.002 ? s : prev))
       }
@@ -551,7 +644,7 @@ export function createScene(React,paint) {
     }, [gag])
 
     // ---- 渲染 ----
-    const frameStyle = { '--u': scale + 'px', fontSize: Math.round(11 * scale) + 'px', width: (720 * scale) + 'px',aspectRatio:paint?'1':undefined,minWidth:paint?320:undefined,maxWidth:paint?'100%':undefined,margin:'auto' }
+    const frameStyle = { '--u': scale + 'px', fontSize: Math.round(11 * scale) + 'px', width: (720 * scale) + 'px',aspectRatio:paint?'1':undefined,minWidth:paint?(Array.isArray(officeEvents)?0:320):undefined,maxWidth:paint?'100%':undefined,margin:'auto' }
     const stageAria = `像素办公室场景 · ${PERIOD_LABEL[period]}${reducedMotion ? ' · 低动效' : ''}`
 
     const actorEls = visible.map((v) => {
@@ -563,17 +656,18 @@ export function createScene(React,paint) {
         ? (member.role ? String(member.role) : (SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : ''))
         : member.benchPriority === 1 ? 'PPT 主管' : v.actor.kind === 'intern' ? `实习生${v.actor.mentorId ? '，跟随' + (nameOfMember(view, v.actor.mentorId, view.selfId) || '带教者') : ''}` : '临时成员'
       const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? '，任务：' + member.task : ''}，点击查看成员`
-      const seated=paint&&isFixed&&v.actor.place==='seat'
+      const seated=paint&&isFixed&&v.actor.place==='seat'&&!v.encounter?.move
       const k=paint?(seated?1.52:v.actor.kind==='intern'?1.2:1.4):1
       const style = { left: px(x), top: py(y), width: pw(spriteW*k), height: ph(spriteH*k), opacity, zIndex: Math.round(y),pointerEvents:'auto' }
       const children = []
       if(seated)style.clipPath='inset(0 0 31% 0)'
-      if(paint&&v.actor.place==='bench')style.clipPath='inset(0 0 42% 0)'
+      if(paint&&v.actor.place==='bench'&&!v.encounter?.move)style.clipPath='inset(0 0 42% 0)'
       if (v.ghost) children.push(spriteEl(v.ghost, look, 'dms-actor__ghost', { left: 'calc(-3 * var(--u))', top: 0 }))
-      children.push(spriteEl(v.pose, look))
+      children.push(spriteEl(v.pose, look, undefined, v.encounter?.face<0?{transform:'scaleX(-1)'}:undefined))
       return h('button', {
         key: 'actor-' + id, type: 'button', className: cls, style,
         'data-member': id, 'data-state': state, 'data-pose': v.pose,
+        'data-encounter':v.encounter?.role,'data-encounter-phase':v.encounter?.phase,
         'aria-label': label, title: label,
         onClick: () => emit('openMember', member.id),
       }, ...children)
@@ -591,6 +685,23 @@ export function createScene(React,paint) {
         labelStyle.maxWidth=pw(fixed?152:86)
         labelStyle.fontSize=fixed?'1.3em':'1em'
         if(fixed)labelStyle.top=ph(floorY(y)+(v.actor.seat===0?9:20))
+      }
+      const settled=v.encounter?.move&&(v.encounter.phase==='transfer'||v.encounter.phase==='speak')
+      if(settled){
+        const peer=visible.find(row=>row.id===v.encounter.peer)
+        if(peer){
+          const scaleSafe=Math.max(.3,scale)
+          const maxY=paint?720:STAGE.h
+          const peerY=floorY(peer.y)+(paint?(peer.actor.place==='seat'?(peer.actor.seat===0?9:20):7):2)
+          const shift=Math.max(29,16/scaleSafe)
+          const targetY=peerY+shift+17<maxY?Math.max(floorY(y)+7,peerY+shift):Math.min(floorY(y)-16,peerY-shift)
+          labelStyle.left=px(clamp(x,80,STAGE.w-80))
+          labelStyle.top=ph(clamp(targetY,7,maxY-23))
+          labelStyle.transform='translateX(-50%)'
+          labelStyle.maxWidth=pw(156)
+          labelStyle.fontSize=Math.max(10,13*scale)+'px'
+          labelStyle.zIndex=7
+        }
       }
       const prog = v.progress
       let progEl = null
@@ -620,7 +731,7 @@ export function createScene(React,paint) {
       }
       if (state === 'limited') tags.push(h('span', { key: 'lim', className: 'dms-tag dms-tag--limit' }, '限流等待'))
       if (v.flags.gag) tags.push(h('span', { key: 'gag', className: 'dms-tag dms-tag--gag' }, '收起手机'))
-      labelEls.push(h('div', { key: 'lab-' + id, className: 'dms-actorlabel', style: labelStyle },
+      labelEls.push(h('div', { key: 'lab-' + id, className: 'dms-actorlabel', 'data-actor-label':id, 'data-encounter-label':settled?'visitor':undefined, style: labelStyle },
         progEl,
         h('button', {
           type: 'button', className: 'dms-plate', 'data-state': state,title:name,
@@ -666,6 +777,38 @@ export function createScene(React,paint) {
         else if (b.msgId != null) emit('openMessage', b.msgId)
       },
     }, b.text,b.kind==='typing'?h('span',{className:reducedMotion?'':'dms-typing'},'•••'):null))
+
+    const setHold=(id,key,on)=>{
+      const time=nowMs()-epochRef.current
+      holdEncounter(encounters,id,key,on,time)
+      setTick(time)
+    }
+    const sceneHeight=paint?720:STAGE.h
+    const liveBubbleEls=liveBubbles.flatMap(b=>{
+      const open=b.ref!=null?'定位原文':b.taskId!=null?'查看任务':''
+      const label=b.text+(open&&open!==b.text?'，'+open:'')
+      const tail=h('svg',{key:'tail-'+b.id,viewBox:'0 0 '+STAGE.w+' '+sceneHeight,preserveAspectRatio:'none','aria-hidden':'true',className:'dms-enc-tail'},
+        h('polygon',{points:b.tail.map(p=>p.join(',')).join(' '),fill:b.board?'#e7f6e9':'#fff8e6',stroke:b.board?'#24554d':'#2a2233',strokeWidth:1.4}))
+      const content=h(open?'button':'div',{
+        key:'encounter-'+b.id, type:open?'button':undefined,className:'dms-bubble dms-enc-bubble',role:open?undefined:'status',
+        'data-encounter-bubble':b.id,'data-speaker':b.memberId??undefined,'data-board-encounter':b.board?'true':undefined,'aria-label':label,title:label,
+        style:{left:px(b.rect.x),top:ph(b.rect.y),width:pw(b.rect.w),height:ph(b.rect.h),fontSize:b.fontPx+'px',lineHeight:b.linePx+'px',padding:b.padY+'px '+b.padX+'px',borderWidth:b.border+'px'},
+        onMouseEnter:()=>setHold(b.id,'hover',true),onMouseLeave:()=>setHold(b.id,'hover',false),
+        onFocus:()=>setHold(b.id,'focus',true),onBlur:()=>setHold(b.id,'focus',false),
+        onClick:open?()=>b.ref!=null?emit('openMessage',b.ref):emit('openTask',b.taskId):undefined,
+      },...b.visualLines.map((line,i)=>h('span',{key:i,className:'dms-enc-line','data-encounter-line':i},line)),
+        b.showTask?h('small',{key:'action',className:'dms-enc-action',style:{fontSize:b.actionPx+'px',lineHeight:b.actionLinePx+'px',marginTop:b.actionGap+'px'}},'查看任务'):null)
+      return [tail,content]
+    })
+    const exchangePapers=office.papers.flatMap(p=>{
+      const a=posById.get(p.from),b=posById.get(p.to)
+      if(!a||!b)return []
+      const hand=Math.sign(b.x-a.x)*10
+      const x=a.x+hand+(b.x-a.x-hand*2)*p.p,y=floorY(a.y)+(floorY(b.y)-floorY(a.y))*p.p
+      return [h('span',{key:p.id,className:'dms-enc-paper','data-encounter-paper':p.id,'aria-hidden':'true',style:{
+        left:px(x),top:ph(y-(paint?20:14)-Math.sin(p.p*Math.PI)*8),width:pw(paint?18:14),height:ph(paint?23:17),
+      }})]
+    })
 
     // 交互热点：会议室门、投影、未读灯
     const hotspots = []
@@ -810,8 +953,8 @@ export function createScene(React,paint) {
           h('div', { className: 'dms-actors',style:{zIndex:1} }, actorEls),
           paint?null:layer(sc.fg),
           h('div', { className: 'dms-screens', 'aria-hidden': 'true' }, monEls),
-          h('div', { className: 'dms-fx', 'aria-hidden': 'true' }, fxEls),
-          h('div', { className: 'dms-labels' }, labelEls, fileEls, hotspots, popover, bubbleEls),
+          h('div', { className: 'dms-fx', 'aria-hidden': 'true' }, fxEls, exchangePapers),
+          h('div', { className: 'dms-labels' }, labelEls, fileEls, hotspots, popover, bubbleEls, liveBubbleEls),
         )),
     )
   }

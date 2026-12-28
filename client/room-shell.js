@@ -628,6 +628,7 @@ function pcDeep(color) {
   const drafts=new Map()
   function Thread({g,by,sidebar,choose,switcher}){
     const sid=g.sid,[rawSnap,set]=R.useState({}),[notice,tell]=R.useState(''),[sending,lock]=R.useState(false),[draft,edit]=R.useState(drafts.get(sid)||''),[picker,pick]=R.useState(false),[tick,refresh]=R.useState(0),log=R.useRef(null),follow=R.useRef(true),busy=R.useRef(false)
+    const [officeSync,resetOfficeSync]=R.useState(0)
     const source=rawSnap&&rawSnap.sid===sid?rawSnap:{}
     const links=source.t?.professional?.blind?[]:source.t?.links||[]
     const snap=source.c&&links.length?{...source,c:{...source.c,chat:[...(source.c.chat||[]),...links].sort((a,b)=>a.at-b.at)}}:source
@@ -693,7 +694,7 @@ function pcDeep(color) {
           const gate=hxGate.current,epoch=gate.epoch,h=!gate.pending?post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}):null
           const [t,c,v]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),Date.now()>=retryCrewAt?crew({action:'view'}):null,h]);if(dead)return
           if(c.status==='rejected')retryCrewAt=Date.now()+60000
-          if(!busy.current)set(old=>snapshot(old,t,c,sid,Date.now()))
+          if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
           if(h&&hxSid.current===sid&&hxGate.current.epoch===epoch&&!hxGate.current.pending){
             const data=v.status==='fulfilled'?hxRead(v.value,sid):null
             setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
@@ -706,7 +707,7 @@ function pcDeep(color) {
       document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);window.addEventListener('online',wake)
       wakeRef.current=wake
       load();return()=>{wakeRef.current=null;dead=true;clearTimeout(timer);document.removeEventListener('visibilitychange',wake);window.removeEventListener('focus',wake);window.removeEventListener('online',wake)}
-    },[sid,g.busy,tick,hxOffset])
+    },[sid,g.busy,tick,hxOffset,officeSync])
     const [page,view]=R.useState(homePage)
     const recap=R.useRef(null),[jump,requestJump]=R.useState(null)
     R.useEffect(()=>{
@@ -880,7 +881,7 @@ function pcDeep(color) {
         e?.currentTarget?.parentElement.querySelector('.r-switch[open]')?.removeAttribute('open')
         view('流程');requestJump({sid})
       }},'本群复盘'):null,switcher,
-      h('button',{type:'button',title:'刷新','aria-label':'刷新',onClick:()=>refresh(n=>n+1),style:{background:'none',color:'#adb6c7',border:0,fontSize:18}},'↻'))
+      h('button',{type:'button',title:'刷新','aria-label':'刷新',onClick:()=>{resetOfficeSync(n=>n+1);refresh(n=>n+1)},style:{background:'none',color:'#adb6c7',border:0,fontSize:18}},'↻'))
     const locateAlert=locateNote?h('div',{role:'alert','data-locate-missing':'',style:{margin:'4px 9px 8px',padding:'6px 10px',background:'#402430',color:'#ffbec6',borderRadius:8,fontSize:12,overflowWrap:'anywhere'}},locateNote,' ',btn('知道了',()=>setLocateNote(''))):null
     const sheet={padding:12,overflow:'auto',minHeight:0,overflowWrap:'anywhere',lineHeight:1.65},tile={padding:12,marginBottom:9,background:'#1b2435',borderRadius:12,border:'1px solid #ffffff12'}
     const files=pro?.blind?[]:(snap.t?.files||[]).map(f=>wgr3?.artifactPanel?.withTrace?.(f,snap.c,name)??f)
@@ -983,25 +984,26 @@ function pcDeep(color) {
     const current=source.c?.root===sid&&Array.isArray(source.c.chat)?source.c:null
     if(WGRoom&&(page==='工位'||(page==='会议室'&&current))){
       // Isolate the read-only first frame so the first real snapshot still replays as history.
-      const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
+      const officeReady=source.officeSync===officeSync
+      const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused||pro?.paused,blind:!!(current?.blind||pro?.blind),err:source.err,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current||page==='工位'&&!officeReady,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
         focusMessageId:locateRef,board:wgr3.office.boardTasks(team,current,sid),
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
           state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,live:m.live,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
-      const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,send:bridgeSend,discussionTask:bridgeDiscussionTask,
+      function openTask(id){
+        const active=snapRef.current
+        if(!active||active.sid!==sid||active.err||active.t?.professional?.blind||active.c?.root!==sid||active.c.blind||active.c.paused||
+          !wgr3.taskBoard?.boardRows(active.c,sid).some(t=>t.id===id))return false
+        view('流程');requestJump({sid});return true
+      }
+      const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,openTask,send:bridgeSend,discussionTask:bridgeDiscussionTask,
         openFile:id=>{selectFile(id);view('成果')}}
-      const handoffs=page==='工位'&&!pro?.blind?wgr3.wg1.handoffs(snapshot):[]
-      const who=t=>directory.get(t.ownerId)?.name||titles.get(t.ownerId)||t.owner||'成员'
+      // Remount on a manual resync so the next authoritative snapshot is a quiet baseline.
+      const sceneKey=current&&(page!=='工位'||officeReady)?sid:'loading:'+sid
       return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
-        h(WGRoom,{key:current?sid:'loading:'+sid,snapshot,ops,page}),
-        handoffs.length?h('details',{key:'handoff:'+sid,style:{position:'absolute',bottom:8,right:8,zIndex:12,maxWidth:'90%',maxHeight:'65%',overflow:'auto',background:'#192539',color:'#e8fff6',border:'2px solid #69dcb4',borderRadius:6,padding:'6px 10px',fontSize:12}},
-          h('summary',{style:{cursor:'pointer',overflowWrap:'anywhere'}},'交接 · '+who(handoffs[0])+' → 主控 · '+[wgr3.office.taskSummary(handoffs[0].title),handoffs[0].state,handoffs[0].brief,handoffs[0].next].filter(Boolean).join(' · ')+(handoffs.length>1?' ('+handoffs.length+')':'')),
-          ...handoffs.map(t=>h('article',{key:t.id,style:{padding:'8px 0',maxWidth:320,overflowWrap:'anywhere'}},
-            h('b',null,wgr3.office.taskSummary(t.title)),h('div',null,who(t)+' → 主控 · '+t.state),
-            h('div',null,t.brief,t.next?' · 下一步：'+t.next:''),t.ref&&btn('定位消息',()=>{setLocateOriginal(null);setLocateRef(t.ref);view('会议室')}),
-            h('details',null,h('summary',null,'查看依据'),h('div',null,[t.id,t.result,t.review,t.evidence].filter(Boolean).join(' · '))))),btn('查看流程',ops.openBoard)):null))
+        h(WGRoom,{key:sceneKey,snapshot,ops,page})))
     }
     if(page==='工位'&&Office){
       const present=team.filter(m=>m.sid===sid||m.live||reachable.has(m.sid)||g.ids.includes(m.sid)&&m.state!=='历史成员')

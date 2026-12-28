@@ -376,6 +376,7 @@ export function createChat(React, options = {}) {
       return h('div', {
         key: it.key,
         className: 'dsc-row ' + (it.isSelf ? 'dsc-self' : 'dsc-other') + (flashId === it.id ? ' dsc-flash' : ''),
+        'data-ref': msg.synthetic ? undefined : msg.id, 'data-located': !msg.synthetic && focusId === msg.id ? 'true' : undefined,
         ref: (node) => {
           if (node) msgRefs.current.set(it.id, node);
           else msgRefs.current.delete(it.id);

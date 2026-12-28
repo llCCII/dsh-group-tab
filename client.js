@@ -172,6 +172,225 @@ const quoteFits=(original,reply,root)=>{
 const submitted=m=>m.action==='submit'||m.kind==='progress'&&/^已提交(?:\s|$)/.test(m.text)
 const takeover=m=>m.action==='takeover'||m.kind==='system'&&/^断点接手(?:\s|$)/.test(m.text)
 
+
+const receiptStates=new Set(['delivered','partial','deferred'])
+const hiddenOriginal=m=>m?.withdrawn||m?.retracted||m?.revoked||m?.recalled||m?.redacted||m?.deleted||
+  m?.hidden||m?.restricted||m?.visible===false||['withdrawn','retracted','revoked','recalled','deleted'].includes(m?.status)
+const offHidden=m=>hiddenOriginal(m)||['undelivered','queued'].includes(m?.status)
+const activityAction=m=>m.kind==='progress'&&submitted(m)?'submit':
+  m.kind==='claim'&&m.action==='start'?'start':m.kind==='system'&&['reject','rework','review','accept'].includes(m.action)?m.action:null
+const isReopenAction=action=>action==='reject'||action==='rework'
+const eventAt=x=>time(x)??(typeof x==='string'?time(Date.parse(x)):null)
+const officeNoise=/(?:[a-z]:[\\/]|\\\\|(?:^|\s)\/[^\s/]+\/|https?:\/\/|[{}<>]|`{1,}|\b(?:node|npm|bun|npx|powershell|pwsh|python|git|crew_task|workgroup_staff|stdout|stderr|checkpoint|requestId|dispatchId|traceback)\b|(?:^|\s)at\s+\S+\s*\(|^(?:命令|测试输出|日志|报错栈|调试记录|验收标准)\s*[：:]?)/iu
+const officeRisk=/(?:未|待|不通过|没|尚|仍|缺|失败|退回|阻塞|异常|不一致|暂不能)/u
+const cleanOfficeText=x=>x.replace(/\[WG-[\da-f]+\]|\bT\d+\b|\bsession-[a-z\d-]+\b|\b[\da-f]{8}-[\da-f-]{27,}\b|\b[a-f\d]{17,}\b/gi,'')
+  .replace(/[#*_]+/g,'').replace(/\s+/g,' ').replace(/^[\s·：:,，-]+|[\s·：:,，-]+$/g,'')
+const embeddedPath=/(?:[\w.-]+[\\/][\w./\\-]+\.[a-z]{1,8}|\b[\w-]+\.(?:[cm]?js|tsx?|py|log|json|md)(?::\d+(?:-\d+)?)?)/iu
+const nextOnly=/^(?:下一步|后续建议|后续计划|建议下一步|验收标准)\s*[:：]/u
+const terminal=/[。！？!?；;]$/u
+const limitation=/未验|待验|尚未|还没|没有拿到|未通过|不通过|失败|待确认|卡点|缺少|待核对/u
+const correctionCue=/(?:更正|订正|纠正|改口|收回|撤销|撤回|作废|取消|以[^。！？!?；;]{0,24}为准|改为|改成|(?:^|[，,])\s*(?:但是|但|不过|然而|其实|实际上|相反|最终|现改))/u
+const stopCue=/(?:不(?:合格|达标|成立|允许|予|准|得|要|宜|建议|可|能|通过)|(?:切勿|请勿|禁止|暂停|暂缓|停止)|未(?:能|完成|确认|验证|验|通过)|不能|另行确认)/u
+function sceneSummaryOptions(row,task,action){
+  const safe=x=>x&&!officeNoise.test(x)&&!embeddedPath.test(x)
+  const end=x=>terminal.test(x)?x:x+'。'
+  const stripped=String(row?.text||'').replace(/^「引用：[^\r\n]*」\s*/u,'')
+    .replace(/^(?:已提交|复审退回|局部返工|退回|主控验收|异源复审)\s+T\d+\s*·\s*/u,'')
+  const ordinary=row?.kind==='chat'&&!action
+  const technicalLead=/^(?:(?:命令|测试输出|日志|调试记录|构建输出|工具输出|stdout|stderr|error output)\s*[:：]|[$>]\s+|[✖✗×ℹ]\s*|(?:node|npm|bun|npx|git|pwsh|powershell|python)\s+\S|(?:not ok\s+\d+|FAIL(?:ED)?(?:\s|[:：;；]|$)|exit(?: code)?\s*[:=]?\s*\d+|at\s+\S+\s*\())/iu
+  const reportParts=(input,includeNotes=false)=>{
+    const parts=[]
+    for(const line of String(input||'').split(/\r?\n/u)){
+      const first=cleanOfficeText(line.replace(/^\s*摘要[:：]\s*/u,''))
+      if(technicalLead.test(first))continue
+      if(!includeNotes&&nextOnly.test(first))break
+      let notes=false
+      for(const part of first.match(/[^。！？!?；;]+[。！？!?；;]*/gu)||[]){
+        const x=cleanOfficeText(part)
+        if(technicalLead.test(x))break
+        if(!includeNotes&&nextOnly.test(x)){notes=true;break}
+        if(x)parts.push(x)
+      }
+      if(notes)break
+    }
+    return parts
+  }
+  const usable=parts=>parts.flatMap(x=>safe(x)?[x]:x.split(/[，,]/u).map(cleanOfficeText).filter(c=>safe(c)&&officeRisk.test(c)))
+  const parts=reportParts(stripped,ordinary), raw=usable(parts), briefs=usable(reportParts(row?.brief))
+  const decisive=x=>correctionCue.test(x)||stopCue.test(x)||limitation.test(x)
+  const lastNeed=parts.findLastIndex(decisive)
+  const compact=x=>x.replace(/换行样式/gu,'换行').replace(/实机画面/gu,'实机').replace(/已测试/gu,'已测')
+  // The same policy applies to every visible source, not only chat and explicitly
+  // labelled corrections. Ignore a stale brief when the actual body has the decision.
+  if(ordinary||row&&(lastNeed>=0||parts.length>1)){
+    const options=[]
+    const add=x=>{if(x&&[...x].length<=68&&!options.includes(x))options.push(x)}
+    const need=parts[lastNeed]
+    if(!need||safe(need)){
+      const clean=cleanOfficeText(stripped.replace(/^\s*摘要[:：]\s*/u,''))
+      if(safe(clean)&&parts.every(safe)&&parts.join('').replace(/\s+/gu,'')===clean.replace(/\s+/gu,''))add(clean)
+      // For task reports, non-decisive technical notes can be excluded without
+      // hiding the original result or its limitation.
+      if(!ordinary&&parts.length&&parts.every(x=>safe(x)||!decisive(x)))add(parts.filter(safe).join(''))
+      if(need){
+        const tail=parts.slice(lastNeed)
+        if(tail.every(safe)){
+          add(tail.join(''))
+          if(!ordinary)add(compact(tail.join('')))
+          const clauses=need.split(/[，,]/u).map(cleanOfficeText).filter(Boolean)
+          const lastClause=clauses.findLastIndex(decisive)
+          if(lastClause>0&&clauses.slice(lastClause).every(safe)&&!correctionCue.test(clauses.slice(0,lastClause).join(''))){
+            const whole=end(clauses.slice(lastClause).join('，'))+tail.slice(1).join('')
+            add(whole)
+            if(!ordinary)add(compact(whole))
+          }
+        }
+      }
+    }
+    if(!options.length)return {text:!need&&!raw.length&&parts.length<=1?'有一条群内发言。':'查看原文',alternatives:[]}
+    return {text:options[0],alternatives:options.slice(1)}
+  }
+  const referred=raw.some(x=>/[？?]$/u.test(x))?raw:briefs.length?briefs:raw
+  const source=raw.concat(briefs)
+  // Prefer the first evidenced test limitation, not a later "missing" in implementation notes.
+  const limited=source.find(x=>limitation.test(x))||source.find(x=>officeRisk.test(x)&&!/[？?]$/u.test(x))
+  const conditions=limited?.split(/[，,]/u).map(cleanOfficeText).filter(x=>safe(x)&&officeRisk.test(x))||[]
+  const first=referred[0]
+  const safeTitle=taskSummary(task?.title)
+  const fallback=({submit:safe(safeTitle)&&[...safeTitle].length<=19?'已提交'+safeTitle:'已提交任务材料',
+    reject:'已说明退回原因',rework:'任务已返工',review:'已提交复审意见',accept:'已记录验收结果'})[action]||'有一条群内发言'
+  const options=[]
+  const add=x=>{if(x&&[...x].length<=68&&!options.includes(x))options.push(x)}
+  if(limited){
+    const firstSeparate=first&&first!==limited&&!limited.includes(first)&&!officeRisk.test(first)
+    if(firstSeparate){
+      const both=(/[？！?!]$/u.test(first)?first:first.replace(/[。；;]+$/u,'')+'，')+end(limited)
+      add(compact(both));add(both)
+    }else add(end(limited))
+    add(end(limited))
+    for(const c of conditions){add(end(c));add(end(compact(c)))}
+    if(!options.some(x=>[...x].length<=18))add('仍有事项待核对。')
+  }else if(first){
+    add(first);add(compact(first))
+    add(/[？?]$/u.test(first)?'正在询问，结论待确认。':/^(?:请|麻烦)/u.test(first)?'提出一项请求。':end(fallback))
+  }else add(end(fallback))
+  return {text:options[0],alternatives:options.slice(1)}
+}
+const encounterTaskKey=(root,taskId,round,action)=>JSON.stringify([root,'task',taskId,round,action])
+
+// Snapshot inventory, never an action writer. The scene also baselines on mount (tab reopen).
+// Revisions schedule display only; the host receipt and current audience determine eligibility.
+function createOfficeEncounters(root){
+  let initial=true,watermark=-1,priorTasks=new Map()
+  const observed=new Map(),animated=new Map(),recordedSubmission=new Set(),recordedReopen=new Set(),neutralReopens=new Map()
+  return function officeEncounters(s,now=Date.now()){
+    if(s?.root!==root||s.blind||s.err){
+      initial=true; priorTasks.clear(); neutralReopens.clear(); animated.clear(); return []
+    }
+    const disabled=!!(s.paused||s.readOnly||s.replay), reached=disabled||initial
+    const actors=new Set([root,...list(s.members).filter(m=>local(m,root)&&valid(m.sid)).map(m=>m.sid)])
+    const all=[...new Map(list(s.chat).filter(m=>local(m,root)&&valid(m.id)).map(m=>[m.id,m])).values()]
+    const rows=currentRows(all,root).filter(m=>!offHidden(m)&&time(m.at)!=null&&valid(m.text))
+    const byId=new Map(rows.map(m=>[m.id,m]))
+    const taskRows=new Map(list(s.tasks).filter(t=>local(t,root)&&valid(t.id)&&!offHidden(t)).map(t=>[t.id,t]))
+    const inventory=new Map()
+    function observe(key,at,replay=false){
+      if(!observed.has(key))observed.set(key,!reached&&!replay&&at>=watermark&&at<=now&&now-at<=12000)
+      else if(reached||replay)observed.set(key,false)
+      return observed.get(key)
+    }
+    function add({id,from,to,targets,mode,text,alternatives,ref,taskId,at},key,replay=false,action=null){
+      if(mode==='board'?from!==null||to!==null||!valid(taskId):!actors.has(from))return
+      if(!inventory.has(id)){
+        const animate=observe(key,at,replay)
+        if(!animated.has(id))animated.set(id,animate)
+        else if(reached||replay)animated.set(id,false)
+        inventory.set(id,{id,from,to,targets,mode,text,alternatives,ref,taskId,at,animate:animated.get(id),action})
+      }
+    }
+    // Observe hidden, pending and old IDs as well, so late eligibility is not a history replay.
+    for(const m of all)if(time(m.at)!=null)observe('message:'+m.id,m.at,m.replay===true||m.catchup===true||
+      (offHidden(m)&&!['queued','undelivered'].includes(m.status)))
+    const hasSubmission=new Set(all.filter(m=>valid(m.taskId)&&submitted(m)).map(m=>encounterTaskKey(root,m.taskId,m.round??0,'submit')))
+    for(const id of hasSubmission)recordedSubmission.add(id)
+    for(const m of all)if(m.kind==='system'&&isReopenAction(m.action)&&valid(m.taskId)&&Number.isSafeInteger(m.round)&&m.round>0)
+      recordedReopen.add(encounterTaskKey(root,m.taskId,m.round,'reopen'))
+    // If a real row exists for a task round, never reconstruct it from mutable task state.
+    for(const m of rows){
+      if(m.kind==='user'||m.synthetic||m.replay||!actors.has(m.sid))continue
+      const t=taskRows.get(m.taskId), round=m.round??0
+      const action=activityAction(m)
+      const scope=recipients(m,root), key='message:'+m.id
+      if(action&&t&&!['queued','undelivered','partial','deferred'].includes(m.status)&&Number.isSafeInteger(round)&&round===(t.rework??0)){
+        if((action==='submit'||action==='start')&&m.sid!==t.ownerId||(action==='accept'||action==='rework')&&m.sid!==root||
+          ['reject','review'].includes(action)&&m.sid===t.ownerId||action==='start'&&round!==0||
+          isReopenAction(action)&&(!Number.isSafeInteger(m.round)||round<1))continue
+        // Automatic durable task journal posts are public. An explicit audience needs a real receipt.
+        if(scope&&!receiptStates.has(m.status))continue
+        const dest=scope?[...scope].filter(id=>id!==m.sid&&list(m.deliveredTo).includes(id)):[]
+        if(scope&&!dest.length)continue
+        const id=encounterTaskKey(root,t.id,round,isReopenAction(action)?'reopen':action)
+        if(action==='start'){
+          const title=taskSummary(t.title)||taskSummary(m.text)
+          add({id,from:m.sid,to:null,targets:[],mode:'say',text:title?'已领：'+title:'已领取任务',
+            alternatives:['已领取任务'],ref:m.id,taskId:t.id,at:m.at},key,false,action)
+          continue
+        }
+        const target=dest.length===1?dest[0]:!scope?(action==='submit'?root:t.ownerId):null
+        const to=valid(target)&&target!==m.sid?target:null
+        add({id,from:m.sid,to,targets:to?[to]:dest,mode:to?'handoff':'say',...sceneSummaryOptions(m,t,action),
+          ref:m.id,taskId:t.id,at:m.at},key,false,action)
+        continue
+      }
+      if(m.kind!=='chat'||automatic(m))continue
+      const quoted=replyKey(m), quote=quoted?byId.get(quoted):null
+      if(quoted&&(!quote||!quoteFits(quote,m,root)))continue
+      let targets=[...new Set(list(m.deliveredTo).filter(id=>valid(id)&&id!==m.sid&&(!scope||scope.has(id))))]
+      let to=scope?.size===1&&targets.length===1?targets[0]:null
+      if(!receiptStates.has(m.status)||!targets.length){
+        // Discussion replies are durable visible posts; no downstream receipt is invented.
+        const publicPost=m.status==='shown'&&!scope&&!quoted
+        const discussionReply=!!quoted&&quote&&list(quote.deliveredTo).includes(m.sid)&&['shown',null,undefined].includes(m.status)
+        if(!publicPost&&!discussionReply)continue
+        targets=[];to=null
+      }
+      const material=to&&/^\s*(?:摘要[:：]\s*)?(?:(?:已)?(?:提交|送审|移交|交接|递交|转交)|(?:请|麻烦|请帮忙)(?:核对|复核|复审|补测|审查|验收|修改|返工|处理|核验|实现|完成|整理|负责))/u.test(m.text)
+      add({id:JSON.stringify([root,'message',m.id]),from:m.sid,to,targets,mode:material?'handoff':'say',
+        ...sceneSummaryOptions(m,null,null),ref:m.id,taskId:t?.id??null,at:m.at},key)
+    }
+    // The native task projection omits submittedAt. Only a pending task with recorded submission and verification evidence may use updatedAt.
+    for(const t of taskRows.values()){
+      const at=eventAt(t.submittedAt)??(valid(t.submission)&&valid(t.evidence)?eventAt(t.updatedAt):null), round=t.rework??0
+      if(at==null||!Number.isSafeInteger(round)||!actors.has(t.ownerId)||t.ownerId===root||t.state!=='待验收')continue
+      const id=encounterTaskKey(root,t.id,round,'submit')
+      if(recordedSubmission.has(id))continue
+      add({id,from:t.ownerId,to:root,targets:[root],mode:'handoff',...sceneSummaryOptions(null,t,'submit'),ref:null,taskId:t.id,at},id,false,'submit')
+    }
+    // The native snapshot may contain reopened task state without a public journal row (panel action).
+    for(const t of taskRows.values()){
+      const round=t.rework??0, before=priorTasks.get(t.id), at=eventAt(t.updatedAt)
+      if(!Number.isSafeInteger(round)||round<1||t.state!=='执行中'||!valid(t.ownerId))continue
+      const id=encounterTaskKey(root,t.id,round,'reopen')
+      if(recordedReopen.has(id))continue // includes withdrawn/hidden journal rows; never manufacture an alternate story
+      if(!reached&&before&&before.round+1===round&&before.ownerId===t.ownerId&&at!=null&&
+        at>=watermark&&at>=(before.at??0)&&at<=now&&now-at<=12000)neutralReopens.set(id,at)
+      if(!reached&&neutralReopens.has(id)){
+        const priorAt=neutralReopens.get(id)
+        add({id,from:null,to:null,targets:[],mode:'board',text:'任务已重开',ref:null,taskId:t.id,at:priorAt},id,false,'reopen')
+      }
+    }
+    for(const id of neutralReopens.keys())if(!inventory.has(id)||inventory.get(id).mode!=='board')neutralReopens.delete(id)
+    priorTasks=disabled?new Map():new Map([...taskRows.values()].map(t=>[t.id,{ownerId:t.ownerId,round:t.rework??0,at:eventAt(t.updatedAt)}]))
+    watermark=Math.max(watermark,...all.map(m=>time(m.at)??-1),...Array.from(inventory.values(),m=>m.at))
+    const retained=new Set(all.map(m=>'message:'+m.id))
+    for(const id of inventory.keys())retained.add(id)
+    // Keep tombstones across temporary removal so receipt changes or reappearance cannot reanimate.
+    if(observed.size>1800)for(const key of observed.keys())if(!retained.has(key)){observed.delete(key);if(observed.size<=900)break}
+    if(animated.size>1800)for(const key of animated.keys())if(!retained.has(key)){animated.delete(key);if(animated.size<=900)break}
+    initial=disabled
+    return disabled?[]:[...inventory.values()].sort((a,b)=>a.at-b.at||(a.ref?.localeCompare(b.ref||'','en',{numeric:true})??0))
+  }
+}
 function workType(m){
   if(m.replyKey)return 'notice'
   if(m.kind==='claim'||ack(m))return 'start'
@@ -235,7 +454,7 @@ function activityCards(rows,taskRows,authors){
 
 function projector(root,core){
   let bridge=createWG1(root),events=[],rev=-1,paused,targets=new Map(),tasks=new Map(),members=new Map(),last
-  const observations=new Map(),memberRoles=new Map()
+  const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root)
   const readKey='wg1:read:'+root
   let read=[]
   try{read=list(JSON.parse(sessionStorage.getItem(readKey)))}catch{}
@@ -378,7 +597,7 @@ function projector(root,core){
     messages.sort(byTime)
     const coordinatedDiscussion=s.coordinatedDiscussion===true
     const topics=coordinatedDiscussion?list(s.topics).filter(t=>local(t,root)&&visible.has(t.id)):[]
-    return last={...next,coordinatedDiscussion,topics,highlights,members:people,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
+    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:people,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
   }
 }
 
@@ -386,7 +605,8 @@ function projector(root,core){
 function createRoom(R,core,scene,paint){
   const Chat=core.createChat(R,{Avatar:scene.createAvatar(R),requireReceipt:true}),Scene=scene.createScene(R,paint)
   return function Room({snapshot,ops,page}){
-    const session=R.useMemo(()=>projector(snapshot.root,core),[snapshot.root])
+    const quarantined=!!(snapshot.blind||snapshot.err)
+    const session=R.useMemo(()=>projector(snapshot.root,core),[snapshot.root,quarantined])
     const live=R.useRef(null),[view,setView]=R.useState(null)
     R.useLayoutEffect(()=>{
       if(snapshot.blind||snapshot.err){setView(null);return}
@@ -395,8 +615,12 @@ function createRoom(R,core,scene,paint){
       return ()=>{live.current=null}
     },[session,snapshot])
     if(!view||snapshot.blind||snapshot.err||view.selfId!=='user:'+snapshot.root)return null
-    const onAction=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
-    return R.createElement(page==='工位'?Scene:Chat,{view,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false})
+    const office=page==='工位'
+    const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
+    const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
+    const sceneView=office?{...view,members:view.members.map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
+    return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
+      ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }
 }
 
@@ -411,7 +635,12 @@ function wgActions(root,current,ops){
     if(!valid(id)&&type!=='send')return fail('缺少标识')
     if(type==='openMember'&&member(id))return ops.openMember(id)
     if(type==='openFile'&&list(s.files).some(f=>local(f,root)&&member(f.sid)&&f.id===id))return ops.openFile(id)
-    if(type==='openMessage'&&original(id))return ops.openMessage(id)
+    if(type==='openMessage'){
+      const row=original(id)
+      if(row&&!hiddenOriginal(row)&&(!payload?.office||!s.paused&&!s.readOnly&&!offHidden(row)))return ops.openMessage(id)
+      return fail('原消息已不可见')
+    }
+    if(type==='openTask'&&!s.paused&&!s.readOnly&&ops.openTask&&list(s.tasks).some(t=>local(t,root)&&t.id===id&&!offHidden(t)))return ops.openTask(id)
     if(type==='markRead'&&message(id)&&ops.markRead)return ops.markRead(id,list(payload?.messageIds).filter(message))
     if(type==='discussionTask'){
       const topic=list(s.topics).find(t=>local(t,root)&&t.id===id&&message(t.id))
@@ -438,7 +667,7 @@ function wgActions(root,current,ops){
   }
 }
 
-return Object.freeze({taskSummary,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,projector,createRoom,wgActions})})(),
+return Object.freeze({taskSummary,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,createOfficeEncounters,projector,createRoom,wgActions})})(),
 office:(()=>{
 'use strict';
 // Display only. Keep original evidence on the source record.
@@ -8567,6 +8796,8 @@ function createChat(React, options = {}) {
       return h("div", {
         key: it.key,
         className: "dsc-row " + (it.isSelf ? "dsc-self" : "dsc-other") + (flashId === it.id ? " dsc-flash" : ""),
+        "data-ref": msg.synthetic ? undefined : msg.id,
+        "data-located": !msg.synthetic && focusId === msg.id ? "true" : undefined,
         ref: (node) => {
           if (node)
             msgRefs.current.set(it.id, node);
@@ -9585,6 +9816,18 @@ var POSE_BUILDERS = {
     c.vline(3, 6, 4, "x");
     c.px(4, 11, "y");
     c.rect(3, 14, 3, 1, "T");
+  },
+  give(c, look) {
+    base(c, look, { legs: "tight", noArms: true });
+    armDown(c, "L");
+    c.rect(19, 18, 4, 4, "c");
+    c.rect(21, 18, 4, 2, "s");
+  },
+  take(c, look) {
+    base(c, look, { legs: "tight", noArms: true });
+    armDown(c, "L");
+    c.rect(19, 17, 4, 4, "c");
+    c.rect(21, 16, 4, 3, "s");
   },
   readA(c, look) {
     poseRead(c, look, 0);
@@ -10768,17 +11011,17 @@ function bubbleDuration(text) {
   const ms = 4000 + len * 70;
   return Math.max(4000, Math.min(6000, ms));
 }
-function charWidth(ch) {
+function charWidth(ch, font = BUBBLE_FONT) {
   const code = ch.codePointAt(0);
   if (code > 11903)
-    return BUBBLE_FONT;
+    return font;
   if (ch === " ")
-    return BUBBLE_FONT * 0.34;
+    return font * 0.34;
   if (/[0-9A-Za-z]/.test(ch))
-    return BUBBLE_FONT * 0.6;
-  return BUBBLE_FONT * 0.52;
+    return font * 0.6;
+  return font * 0.52;
 }
-function measureLines(text, maxTextW) {
+function measureLines(text, maxTextW, font = BUBBLE_FONT) {
   const s = String(text == null ? "" : text);
   const lines = [];
   let cur = "", curW = 0;
@@ -10790,7 +11033,7 @@ function measureLines(text, maxTextW) {
       curW = 0;
       continue;
     }
-    const w = charWidth(ch);
+    const w = charWidth(ch, font);
     if (curW + w > maxTextW && cur) {
       lines.push(cur);
       cur = "";
@@ -10865,6 +11108,82 @@ function layoutBubbles(items) {
     placed.push({ ...it, rect, flip, lines: size.lines });
   }
   return placed;
+}
+var graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+var splitGlyphs = (s) => graphemes ? [...graphemes.segment(s)].map((g) => g.segment) : [...s];
+function wrapEncounterText(text, available, measure) {
+  if (typeof text !== "string" || !text.trim() || !Number.isFinite(available) || available <= 0)
+    return null;
+  const blocks = text.split(/\r?\n/);
+  if (blocks.length > 2)
+    return null;
+  if (blocks.every((block) => measure(block) <= available))
+    return blocks;
+  if (blocks.length !== 1)
+    return null;
+  const units = blocks[0].split(/(尚未验证|尚未验|尚未通过|未完成|未通过|未验证|未验|待验|未确认|待确认|不通过|\d+(?:\.\d+)?\s*(?:px|ms|秒|%))/iu).flatMap((part, i) => i % 2 ? [part] : splitGlyphs(part));
+  let fallback = null;
+  for (let i = units.length - 1;i >= 1; i--) {
+    const a = units.slice(0, i).join(""), b = units.slice(i).join("");
+    if (!a.trim() || !b.trim() || measure(a) > available || measure(b) > available)
+      continue;
+    if (!fallback)
+      fallback = [a, b];
+    if (/[（【《“‘「]$/u.test(a) || /^[，、。；：！？）】》”’」]/u.test(b))
+      continue;
+    if (splitGlyphs(b.trim()).length >= 4)
+      return [a, b];
+    fallback = [a, b];
+  }
+  return fallback;
+}
+function fitEncounterText(item, available, measure) {
+  const choices = [item.text, ...Array.isArray(item.alternatives) ? item.alternatives : []];
+  for (const text of choices) {
+    const lines = wrapEncounterText(text, available, measure);
+    if (lines)
+      return { text, lines };
+  }
+  const text = item.ref != null ? "查看原文" : item.taskId != null ? "查看任务" : "";
+  const lines = wrapEncounterText(text, available, measure);
+  return lines ? { text, lines, actionOnly: true } : null;
+}
+function layoutEncounterBubbles(items, heads, height, scale, measureText) {
+  const k = Math.max(0.25, scale);
+  const fontPx = Math.max(13 * k, 10.5), font = fontPx / k, linePx = fontPx * 1.2;
+  const actionPx = Math.max(fontPx * 0.85, 10), actionGap = 2, actionLinePx = actionPx * 1.2;
+  const padX = 5 * k, padY = 4 * k, border = 1, reserve = 2;
+  const maxOuterPx = Math.min(390 * k, Math.max(150, 208 * k));
+  const frameWidth = STAGE.w * k;
+  const outerPx = Math.min(maxOuterPx, frameWidth - 8 * k);
+  const chrome = 2 * (padX + border) + reserve;
+  const measure = (str, size = fontPx) => {
+    const real = measureText?.(str, size);
+    return Number.isFinite(real) ? real : [...str].reduce((n, c) => n + charWidth(c, size), 0);
+  };
+  const layout = [];
+  for (const e of items) {
+    const fitted = fitEncounterText(e, outerPx - chrome, measure);
+    if (!fitted)
+      continue;
+    const showTask = e.ref == null && e.taskId != null && !fitted.actionOnly;
+    const used = Math.max(...fitted.lines.map((str) => measure(str)), showTask ? measure("查看任务", actionPx) : 0);
+    const w = Math.min(outerPx, Math.max(104 * k, Math.ceil(used + chrome))) / k;
+    const h = Math.ceil(fitted.lines.length * linePx + (showTask ? actionLinePx + actionGap : 0) + 2 * (padY + border) + 0.8) / k;
+    const right = e.x + 13, left = e.x - w - 13;
+    const preferred = right + w <= STAGE.w - 4 ? [right, left] : [left, right];
+    const vertical = e.board ? [e.y + 13, e.y + 13 + font, e.y - h - 7] : [e.y - h - 7, e.y - h - 7 - font, e.y + 13, e.y + 13 + font];
+    const tries = preferred.flatMap((x) => vertical.map((y) => ({ x: clamp(x, 4, STAGE.w - 4 - w), y: clamp(y, 4, height - 4 - h), w, h })));
+    const free = (rect) => !layout.some((p) => intersects(rect, p.rect)) && !heads.some((p) => intersects(rect, { x: p.x - 9, y: p.y - 2, w: 18, h: 24 }));
+    const rect = tries.find(free) || tries.find((r) => !layout.some((p) => intersects(r, p.rect)));
+    if (!rect)
+      continue;
+    const edge = rect.y > e.y ? rect.y : rect.y + h;
+    const baseX = clamp(e.x, rect.x + 5, rect.x + w - 5);
+    const tip = [e.x, clamp(e.y + 2, 4, height - 4)];
+    layout.push({ ...e, text: fitted.text, visualLines: fitted.lines, showTask, rect, font, fontPx, linePx, padX, padY, border, actionPx, actionLinePx, actionGap, tail: [[baseX - 4, edge], [baseX + 4, edge], tip] });
+  }
+  return layout;
 }
 
 // client/dumate-scene/src/fx.mjs
@@ -11267,6 +11586,306 @@ function celebrationView(engine, t) {
   return { el, phase: el < CHEER_MS ? "cheer" : "exit", exitEl: el - CHEER_MS, totalLife: c.totalLife, maxExit: c.maxExit };
 }
 
+// client/dumate-scene/src/encounters.mjs
+var obstacles = [...WALLS, ...obstacleBoxes()].map((r) => r.x1 === undefined ? { x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y + r.h } : r);
+var inBox = (b, x, y, m) => x > b.x1 - m && x < b.x2 + m && y > b.y1 - m && y < b.y2 + m;
+var badState = new Set(["quota", "offline", "limited", "failed", "blocked"]);
+var STEP = 8;
+var W = 90;
+var H = 58;
+var key = (x, y) => x + W * y;
+var cell = (x, y) => y >= 0 && y < H && x >= 0 && x < W;
+var grid = (n) => [n % W * STEP + 4, Math.floor(n / W) * STEP];
+var occupied = (x, y, margin = 6) => x < 12 || x > STAGE.w - 12 || y < 42 || y > STAGE.h - 6 || obstacles.some((b) => inBox(b, x, y, margin));
+var dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function clearSegment(a, b) {
+  const steps = Math.max(1, Math.ceil(Math.hypot(a[0] - b[0], a[1] - b[1]) / 4));
+  for (let i = 0;i <= steps; i++) {
+    if (occupied(a[0] + (b[0] - a[0]) * i / steps, a[1] + (b[1] - a[1]) * i / steps))
+      return false;
+  }
+  return true;
+}
+function exitOf(a) {
+  if (!occupied(a.x, a.y))
+    return [a.x, a.y];
+  const origin = obstacles.filter((b) => inBox(b, a.x, a.y, 6));
+  const directions = [[0, 1], [-1, 0], [1, 0], [0, -1], [-1, 1], [1, 1], [-1, -1], [1, -1]];
+  for (let n = 10;n <= 92; n += 2)
+    for (const [dx, dy] of directions) {
+      const p = [a.x + n * dx, a.y + n * dy];
+      if (occupied(...p))
+        continue;
+      let clear = true;
+      for (let d = 4;d < n; d += 4)
+        if (obstacles.some((b) => !origin.includes(b) && inBox(b, a.x + d * dx, a.y + d * dy, 5))) {
+          clear = false;
+          break;
+        }
+      if (clear)
+        return p;
+    }
+  return null;
+}
+function route(start, finish) {
+  const near = (p) => {
+    const cells = [];
+    const x = Math.floor(p[0] / STEP), y = Math.floor(p[1] / STEP);
+    for (let dy = -2;dy <= 2; dy++)
+      for (let dx = -2;dx <= 2; dx++) {
+        if (!cell(x + dx, y + dy))
+          continue;
+        const k = key(x + dx, y + dy), q = grid(k);
+        if (clearSegment(p, q))
+          cells.push(k);
+      }
+    return cells.sort((a, b) => Math.hypot(grid(a)[0] - p[0], grid(a)[1] - p[1]) - Math.hypot(grid(b)[0] - p[0], grid(b)[1] - p[1]));
+  };
+  if (clearSegment(start, finish))
+    return [start, finish];
+  const starts = near(start), ends = new Set(near(finish));
+  if (!starts.length || !ends.size)
+    return null;
+  const prev = new Map, pending = [];
+  for (const n of starts) {
+    pending.push(n);
+    prev.set(n, -1);
+  }
+  for (let i = 0;i < pending.length; i++) {
+    const n = pending[i], x = n % W, y = Math.floor(n / W), p = grid(n);
+    if (ends.has(n)) {
+      const path = [finish];
+      for (let k = n;k !== -1; k = prev.get(k))
+        path.push(grid(k));
+      path.push(start);
+      path.reverse();
+      const compact = [path[0]];
+      for (let from = 0;from < path.length - 1; ) {
+        let j = path.length - 1;
+        while (j > from + 1 && !clearSegment(path[from], path[j]))
+          j--;
+        compact.push(path[j]);
+        from = j;
+      }
+      return compact;
+    }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!cell(x + dx, y + dy))
+        continue;
+      const k = key(x + dx, y + dy);
+      if (!prev.has(k) && clearSegment(p, grid(k))) {
+        prev.set(k, n);
+        pending.push(k);
+      }
+    }
+  }
+  return null;
+}
+function encounterPath(from, to, actors = []) {
+  const start = exitOf(from);
+  if (!start)
+    return null;
+  const stops = [];
+  for (const dy of [0, 10, 18, 28])
+    for (const dx of [34, -34, 42, -42, 50, -50]) {
+      const x = to.x + dx, y = to.y + dy;
+      if (occupied(x, y) || actors.some((a) => dist(a, { x, y }) < 27))
+        continue;
+      stops.push({ x, y, score: Math.abs(dx) + dy * 0.8 + dist(from, { x, y }) * 0.07 });
+    }
+  for (const stop of stops.sort((a, b) => a.score - b.score).slice(0, 5)) {
+    const found = route(start, [stop.x, stop.y]);
+    if (found) {
+      const home = [from.x, from.y];
+      return home.every((v, i) => v === start[i]) ? found : [home, ...found];
+    }
+  }
+  return null;
+}
+var TRANSFER_MS = 520;
+var RETURN_MS = 1200;
+var createEncounters = () => ({ scope: null, hydrated: false, seen: new Set, queue: [], active: [], routes: new Map });
+var board = (e) => e?.mode === "board" && e.from == null && e.taskId != null;
+var valid = (e) => e && typeof e.id === "string" && e.id && (board(e) || typeof e.from === "string" && e.from) && typeof e.text === "string" && e.text.trim();
+var alive = (a, hidden) => a && !hidden.has(a.id);
+var mobile = (a) => a && !badState.has(a.member?.state);
+var same = (a, b) => a?.x === b?.x && a?.y === b?.y;
+var pair = (a, b) => !!(a.to && b.to && (a.from === b.from && a.to === b.to || a.from === b.to && a.to === b.from));
+var matches = (now, original) => now && (board(original) ? now.taskId === original.taskId : now.from === original.from && now.to === original.to && now.mode === original.mode);
+var lock = (e, a) => board(e) || board(a) ? board(e) && board(a) : e.from === a.from || e.from === a.to || e.to === a.from || !!e.to && e.to === a.to;
+var hasSender = (e, actors, hidden) => board(e) || alive(actors.get(e.from), hidden);
+var boxOf = (pts) => ({ minX: Math.min(...pts.map((p) => p[0])) - 18, maxX: Math.max(...pts.map((p) => p[0])) + 18, minY: Math.min(...pts.map((p) => p[1])) - 22, maxY: Math.max(...pts.map((p) => p[1])) + 22 });
+var collide = (a, b) => a && b && a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
+function encounterClock(item, now) {
+  return Math.max(0, (item.heldAt ?? now) - item.started - item.paused);
+}
+function holdEncounter(engine, id, name, on, now) {
+  const item = engine.active.find((x) => x.event.id === id);
+  if (!item)
+    return;
+  if (on)
+    item.holds.add(name);
+  else
+    item.holds.delete(name);
+  const holding = item.holds.size > 0, el = encounterClock(item, now);
+  if (holding && item.heldAt == null && el >= item.arrive && el < item.readEnd)
+    item.heldAt = now;
+  if (!holding && item.heldAt != null) {
+    item.paused += Math.max(0, now - item.heldAt);
+    item.heldAt = null;
+  }
+}
+function syncEncounters(engine, { scope, events, actors, hidden = new Set, reduced = false, now }) {
+  const inventory = new Map((events || []).filter(valid).map((e) => [e.id, e]));
+  if (!engine.hydrated || engine.scope !== scope) {
+    engine.hydrated = true;
+    engine.scope = scope;
+    engine.seen = new Set(inventory.keys());
+    engine.queue = [];
+    engine.active = [];
+    engine.routes.clear();
+    return;
+  }
+  const byId = new Map(actors.map((a) => [a.id, a]));
+  engine.queue = engine.queue.filter((e) => matches(inventory.get(e.id), e) && hasSender(e, byId, hidden)).map((e) => inventory.get(e.id));
+  engine.active = engine.active.filter((item) => {
+    const e = item.event, from = byId.get(e.from), to = byId.get(e.to);
+    return matches(inventory.get(e.id), e) && hasSender(e, byId, hidden) && (!item.to || alive(to, hidden)) && encounterClock(item, now) < item.end;
+  });
+  for (const event of inventory.values()) {
+    if (engine.seen.has(event.id))
+      continue;
+    engine.seen.add(event.id);
+    if (event.animate !== false && hasSender(event, byId, hidden) && engine.queue.length < 24)
+      engine.queue.push(event);
+  }
+  for (const item of engine.active) {
+    if (!item.path || encounterClock(item, now) < item.readEnd || item.returnPath)
+      continue;
+    const home = byId.get(item.mover), last = item.path[item.path.length - 1], egress = exitOf(home);
+    const back = egress && !same(home, item.mover === item.event.from ? item.from : item.to) ? route(last, egress) : null;
+    item.returnPath = back ? [...back, [home.x, home.y]] : item.path.slice().reverse();
+  }
+  for (let i = 0;i < engine.queue.length && engine.active.length < 3; ) {
+    const event = engine.queue[i], from = byId.get(event.from), possible = byId.get(event.to);
+    const to = alive(possible, hidden) ? possible : null;
+    let reuse = null;
+    if (to)
+      reuse = engine.active.find((x) => x.path && pair(x.event, event) && encounterClock(x, now) >= x.arrive + TRANSFER_MS && encounterClock(x, now) >= x.readEnd && encounterClock(x, now) < x.readEnd + 170);
+    if (engine.active.some((x) => x !== reuse && lock(x.event, event))) {
+      i++;
+      continue;
+    }
+    let path = null;
+    if (!reduced && mobile(from) && mobile(to)) {
+      if (reuse)
+        path = reuse.path;
+      else if (event.mode === "handoff") {
+        const k = JSON.stringify([event.id, actors.map((a) => [a.id, a.x, a.y])]);
+        if (!engine.routes.has(k)) {
+          if (engine.routes.size > 64)
+            engine.routes.clear();
+          engine.routes.set(k, encounterPath(from, to, actors));
+        }
+        path = engine.routes.get(k);
+      }
+    }
+    const bounds = path ? boxOf(path) : null;
+    if (engine.active.some((x) => x !== reuse && collide(x.bounds, bounds))) {
+      i++;
+      continue;
+    }
+    if (reuse)
+      engine.active = engine.active.filter((x) => x !== reuse);
+    const arrive = path && !reuse ? Math.max(1000, Math.min(1900, Math.round(polylineLength(path) * 4.2))) : 0;
+    const transfer = path && event.mode === "handoff" ? TRANSFER_MS : 0;
+    const readEnd = arrive + bubbleDuration(event.text) + transfer;
+    const mover = path ? reuse?.mover || event.from : null;
+    engine.queue.splice(i, 1);
+    engine.active.push({ event, from: reuse ? event.from === reuse.event.from ? reuse.from : reuse.to : from, to: reuse ? event.from === reuse.event.from ? reuse.to : reuse.from : to, path, bounds, mover, reduced, arrive, transfer, readEnd, end: readEnd + (path ? RETURN_MS : 0), started: now, paused: 0, heldAt: null, holds: new Set });
+    if (engine.active.length >= 3)
+      break;
+  }
+  if (reduced)
+    for (const item of engine.active) {
+      if (!item.path)
+        continue;
+      const el = encounterClock(item, now);
+      item.path = null;
+      item.bounds = null;
+      item.mover = null;
+      item.arrive = 0;
+      item.transfer = 0;
+      item.started = now;
+      item.paused = 0;
+      item.heldAt = null;
+      item.readEnd = item.end = Math.max(800, item.readEnd - el);
+      item.reduced = true;
+    }
+}
+function encounterFrame(engine, now, events, actors, hidden, reduced, scope) {
+  const inventory = new Map((events || []).filter(valid).map((e) => [e.id, e]));
+  const byId = new Map(actors.map((a) => [a.id, a])), actorEdits = new Map, bubbles = [], papers = [];
+  if (engine.scope !== scope)
+    return { actorEdits, bubbles, papers, live: false };
+  let live = false;
+  for (const item of engine.active) {
+    const e = item.event, current = inventory.get(e.id), from = byId.get(e.from), to = byId.get(e.to);
+    const el = encounterClock(item, now);
+    if (!matches(current, e) || !hasSender(e, byId, hidden) || item.to && !alive(to, hidden) || el >= item.end)
+      continue;
+    if (board(e)) {
+      bubbles.push({ id: e.id, memberId: null, board: true, ref: current.ref, taskId: current.taskId, text: e.text, alternatives: e.alternatives, phase: "speak", start: item.started });
+      live = true;
+      continue;
+    }
+    const walk = item.path && !reduced, phase = walk && el < item.arrive ? "approach" : walk && el >= item.readEnd ? "return" : walk && el < item.arrive + item.transfer ? "transfer" : "speak";
+    live = true;
+    const travelling = phase === "approach" || phase === "return";
+    let source = from, target = to;
+    if (walk) {
+      source = item.from;
+      target = item.to;
+      const points = phase === "return" ? item.returnPath || item.path.slice().reverse() : item.path;
+      const ratio = phase === "approach" ? el / item.arrive : phase === "return" ? (el - item.readEnd) / RETURN_MS : 1;
+      const p = pointAlong(points, ratio);
+      const next = pointAlong(points, ratio + 0.02);
+      const facing = travelling ? Math.sign(next.x - p.x) || 1 : Math.sign((item.mover === e.from ? target.x : source.x) - p.x) || 1;
+      actorEdits.set(item.mover, {
+        ...p,
+        phase,
+        move: true,
+        face: facing,
+        pose: travelling ? phase === "approach" ? "carry" : "walk" : undefined,
+        role: item.mover === e.from ? "speaker" : "receiver"
+      });
+      if (item.mover === e.from)
+        source = p;
+      else
+        target = p;
+    }
+    if (phase !== "return") {
+      const talking = e.action === "start" && !target ? el < 350 ? "attention" : el < 850 ? "writeA" : null : "stand";
+      for (const [a, role, face, pose] of [[source, "speaker", target ? Math.sign(target.x - source.x) : 0, phase === "transfer" ? "give" : phase === "speak" ? talking : null], [target, "receiver", target ? Math.sign(source.x - target.x) : 0, phase === "transfer" ? "take" : null]]) {
+        const id = role === "speaker" ? e.from : to?.id;
+        if (!a || !id)
+          continue;
+        const prev = actorEdits.get(id);
+        actorEdits.set(id, { ...a, ...prev, position: walk, phase, role, peer: role === "speaker" ? to?.id : e.from, face: prev?.face || face, pose: prev?.pose || pose });
+      }
+      for (const id of Array.isArray(current.targets) ? current.targets : [])
+        if (id !== e.from && alive(byId.get(id), hidden) && !actorEdits.has(id))
+          actorEdits.set(id, { phase, role: "receiver" });
+    }
+    if (walk && phase === "transfer")
+      papers.push({ id: e.id, from: e.from, to: e.to, p: Math.max(0, Math.min(1, (el - item.arrive) / TRANSFER_MS)) });
+    if (phase === "transfer" || phase === "speak") {
+      bubbles.push({ id: e.id, memberId: e.from, ref: current.ref, taskId: current.taskId, text: current.text, alternatives: current.alternatives, phase, start: item.started });
+    }
+  }
+  return { actorEdits, bubbles, papers, live };
+}
+
 // client/dumate-scene/src/actions.mjs
 var MINUTE = 60 * 1000;
 var TIERS = [
@@ -11423,8 +12042,9 @@ function formatWait(nowMs, sinceMs) {
 }
 
 // client/dumate-scene/src/styles.mjs
+var SCENE_FONT_FAMILY = '"Microsoft YaHei","PingFang SC","Noto Sans SC","Hiragino Sans GB",sans-serif';
 var SCENE_CSS = `
-.dms-root{position:relative;width:100%;font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC","Hiragino Sans GB",sans-serif;color:#fff;line-height:1.25;-webkit-font-smoothing:antialiased;box-sizing:border-box}
+.dms-root{position:relative;width:100%;font-family:${SCENE_FONT_FAMILY};color:#fff;line-height:1.25;-webkit-font-smoothing:antialiased;box-sizing:border-box}
 .dms-root *,.dms-root *::before,.dms-root *::after{box-sizing:border-box}
 .dms-waitlist{color:#e2eafb;background:#141a2c;padding:.4rem .6rem;font-size:13px}
 .dms-waitlist__title{cursor:pointer}
@@ -11459,6 +12079,16 @@ var SCENE_CSS = `
 .dms-bubble:hover{background:#fffdf2}
 .dms-bubble--return:hover{background:#ffefec}
 .dms-bubble--pop{animation:dms-pop .18s steps(3)}
+.dms-enc-bubble{box-sizing:border-box;z-index:11;border-radius:calc(5*var(--u));font-family:${SCENE_FONT_FAMILY};font-weight:500;font-kerning:normal;letter-spacing:normal}
+.dms-enc-bubble::after{content:none}
+.dms-enc-line{display:block;white-space:pre}
+.dms-enc-action{display:block;white-space:nowrap;text-decoration:underline}
+.dms-enc-bubble[data-board-encounter]{background:#e7f6e9;border-color:#24554d;color:#183f36}
+.dms-enc-bubble[data-board-encounter]:hover{background:#f2fdf4}
+.dms-enc-tail{width:100%;height:100%;position:absolute;inset:0;pointer-events:none;z-index:10}
+.dms-enc-paper{position:absolute;transform:translate(-50%,-50%) rotate(-13deg);box-sizing:border-box;background:repeating-linear-gradient(#fff7ce 0 24%,#a68863 25% 31%);border:1px solid #644b3e;box-shadow:0 1px 2px #322533;pointer-events:none}
+.dms-actor[data-encounter="receiver"][data-encounter-phase="speak"]{filter:drop-shadow(0 0 calc(3*var(--u)) #80e8cd)}
+.dms-actor[data-encounter="receiver"][data-encounter-phase="transfer"]{filter:drop-shadow(0 0 calc(3*var(--u)) #ffd35c)}
 .dms-typing{display:inline-block;letter-spacing:2px;margin-left:4px;animation:dms-dots 1.1s steps(3) infinite}
 @keyframes dms-dots{from{clip-path:inset(0 66% 0 0)}to{clip-path:inset(0 -20% 0 0)}}
 @keyframes dms-pop{0%{transform:scale(.82)}100%{transform:scale(1)}}
@@ -12023,8 +12653,21 @@ function createScene(React, paint) {
   const desks = SEATS.map((s) => [s.seat, (s.seat ? deskX(s.x) : officeX(s.x, s.y)) / 2, Math.round(floorY(s.y) / 2)]);
   return function Scene(props) {
     const rawView = props ? props.view : null;
-    const reducedMotion = !!(props && props.reducedMotion);
+    const queryMotion = () => globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const [prefersReduced, setPrefersReduced] = React.useState(() => queryMotion()?.matches ?? false);
+    React.useEffect(() => {
+      const media = queryMotion();
+      if (!media)
+        return;
+      const changed = () => setPrefersReduced(media.matches);
+      changed();
+      media.addEventListener?.("change", changed);
+      return () => media.removeEventListener?.("change", changed);
+    }, []);
+    const reducedMotion = !!props?.reducedMotion || prefersReduced === true;
     const onAction = props && props.onAction;
+    const officeEvents = props?.encounters;
+    const officeScope = props?.encounterScope ?? props?.view?.encounterScope ?? null;
     const view = React.useMemo(() => normView(rawView), [rawView]);
     const layout = React.useMemo(() => computeLayout(view), [view]);
     const { period } = React.useMemo(() => periodOf(view.now), [view.now]);
@@ -12053,10 +12696,46 @@ function createScene(React, paint) {
     if (!engRef.current)
       engRef.current = createEngine();
     const engine = engRef.current;
+    const encRef = React.useRef(null);
+    if (!encRef.current)
+      encRef.current = createEncounters();
+    const encounters = encRef.current;
     const epochRef = React.useRef(null);
     if (epochRef.current == null)
       epochRef.current = nowMs();
     const [scale, setScale] = React.useState(1);
+    const measureRef = React.useRef(null);
+    if (!measureRef.current && typeof document !== "undefined") {
+      try {
+        const context = document.createElement("canvas").getContext("2d");
+        if (context) {
+          if ("fontKerning" in context)
+            context.fontKerning = "normal";
+          const seen = new Map;
+          measureRef.current = (text, size) => {
+            const key = size + "|" + text;
+            if (!seen.has(key)) {
+              if (seen.size > 1200)
+                seen.clear();
+              context.font = "500 " + size + "px " + SCENE_FONT_FAMILY;
+              seen.set(key, context.measureText(text).width);
+            }
+            return seen.get(key);
+          };
+          measureRef.current.clear = () => seen.clear();
+        }
+      } catch (_) {}
+    }
+    React.useEffect(() => {
+      if (typeof document === "undefined" || !document.fonts?.addEventListener)
+        return;
+      const refresh = () => {
+        measureRef.current?.clear();
+        setTick(nowMs() - epochRef.current);
+      };
+      document.fonts.addEventListener("loadingdone", refresh);
+      return () => document.fonts.removeEventListener("loadingdone", refresh);
+    }, []);
     const [tick, setTick] = React.useState(0);
     const [hint, setHint] = React.useState(null);
     const [gag, setGag] = React.useState({});
@@ -12071,15 +12750,33 @@ function createScene(React, paint) {
     };
     const cs = reducedMotion || hasFault(view) ? null : celebrationView(engine, t);
     const views = buildActorViews(engine, layout, view, t, reducedMotion, period, cs, gag);
-    const visible = views.filter((v) => !v.hidden).map((v) => paint && v.y < 344 ? { ...v, x: v.y < 186 ? officeX(v.x, v.y) : deskX(v.x) } : v);
+    const office = encounterFrame(encounters, t, officeEvents, layout.actors, engine.hidden, reducedMotion, officeScope);
+    const visible = views.filter((v) => !v.hidden).map((v) => {
+      const edit = office.actorEdits.get(v.id);
+      if (edit) {
+        const pos = edit.move || edit.position ? { x: edit.x, y: edit.y } : { x: v.x, y: v.y };
+        const pose = edit.pose === "carry" ? Math.floor(t / 155) % 2 ? "carryA" : "carryB" : edit.pose === "walk" ? Math.floor(t / 155) % 2 ? "walkA" : "walkB" : edit.pose || v.pose;
+        v = { ...v, ...pos, pose, encounter: edit, ...edit.move ? { flags: {}, ghost: null } : null };
+      }
+      if (!paint)
+        return v;
+      if (v.encounter?.move) {
+        const y = v.y;
+        const low = clamp3((y - 158) / 60, 0, 1), high = clamp3((y - 323) / 50, 0, 1);
+        const x = (officeX(v.x, y) * (1 - low) + deskX(v.x) * low) * (1 - high) + v.x * high;
+        return { ...v, x };
+      }
+      return v.y < 344 ? { ...v, x: v.y < 186 ? officeX(v.x, v.y) : deskX(v.x) } : v;
+    });
     const posById = new Map(visible.map((v) => [v.id, { x: v.x, y: v.y }]));
     const tokens = reducedMotion ? [] : activeTokens(engine, t);
     const stamps = reducedMotion ? [] : activeStamps(engine, t);
-    const rawBubbles = activeBubbles(engine, t).slice();
+    const officeRefs = new Set((Array.isArray(officeEvents) ? officeEvents : []).map((b) => b?.ref).filter((x) => x != null).map(String));
+    const rawBubbles = activeBubbles(engine, t).filter((b) => b.msgId == null || !officeRefs.has(String(b.msgId)));
     const wall = Date.now(), clock = nowMs() - epochRef.current;
     for (const m of view.members) {
       const s = m.signal;
-      if (!s || wall >= s.until || rawBubbles.some((b) => b.memberId === m.id && b.msgId === s.id))
+      if (!s || officeRefs.has(String(s.id)) || wall >= s.until || rawBubbles.some((b) => b.memberId === m.id && b.msgId === s.id))
         continue;
       rawBubbles.push({ id: "signal:" + m.id + ":" + s.id, msgId: s.id, memberId: m.id, kind: s.typing ? "typing" : "chat", text: s.text, start: clock, dur: s.until - wall });
     }
@@ -12092,6 +12789,12 @@ function createScene(React, paint) {
       bubbleItems.push({ id: b.id, msgId: b.msgId, fileId: b.fileId, memberId: b.memberId, text: b.text, kind: b.kind, start: b.start, x: p.x, y: p.y - (above ? 20 : 0) });
     }
     const bubbles = layoutBubbles(bubbleItems);
+    const heads = new Map(visible.map((v) => {
+      const seated = !v.encounter?.move && (v.actor.place === "seat" || v.actor.place === "bench");
+      const spriteScale = paint ? seated ? 1.52 : v.actor.kind === "intern" ? 1.2 : 1.4 : 1;
+      return [v.id, { x: v.x, y: floorY(v.y) - v.h * spriteScale + 8 }];
+    }));
+    const liveBubbles = layoutEncounterBubbles(office.bubbles.flatMap((b) => b.board ? [{ ...b, x: paint ? 460 : FURNITURE.meetingScreen.x + FURNITURE.meetingScreen.w / 2, y: paint ? 82 : FURNITURE.meetingScreen.y + FURNITURE.meetingScreen.h }] : heads.has(b.memberId) ? [{ ...b, ...heads.get(b.memberId) }] : []), [...heads.values()], paint ? 720 : STAGE.h, scale, measureRef.current);
     const screenOff = cs && cs.phase === "exit" || engine.finale && !cs;
     const mons = [];
     for (const seat of SEATS) {
@@ -12177,8 +12880,35 @@ function createScene(React, paint) {
     }
     const anyActorAnim = !reducedMotion && visible.some((v) => v.animated);
     const anyTransient = engine.gestures.length > 0 || tokens.length > 0 || stamps.length > 0 || confetti.length > 0 || !!cs || engine.walks.length > 0 || engine.stamps.length > 0 || engine.tokens.length > 0;
-    const anyMotion = !reducedMotion && (anyActorAnim || anyTransient);
+    const anyMotion = !reducedMotion && (anyActorAnim || anyTransient || office.live);
     const bubbleKey = rawBubbles.map((b) => b.id + ":" + Math.round((b.start + b.dur) / 100)).join("|");
+    const refreshEncounters = (tNow) => syncEncounters(encounters, { scope: officeScope, events: officeEvents, actors: layout.actors, hidden: engine.hidden, reduced: reducedMotion, now: tNow });
+    React.useEffect(() => {
+      if (!Array.isArray(officeEvents))
+        return;
+      const time = nowMs() - epochRef.current;
+      refreshEncounters(time);
+      setTick(time);
+    }, [officeEvents, officeScope, layout, reducedMotion]);
+    React.useEffect(() => {
+      if (!Array.isArray(officeEvents))
+        return;
+      const ids = encounters.active.map((x) => x.event.id).join("|");
+      const time = nowMs() - epochRef.current;
+      refreshEncounters(time);
+      if (ids !== encounters.active.map((x) => x.event.id).join("|"))
+        setTick(time);
+    }, [tick]);
+    React.useEffect(() => {
+      if (!reducedMotion || !office.live)
+        return;
+      const time = nowMs() - epochRef.current;
+      const remaining = encounters.active.filter((x) => x.heldAt == null).map((x) => x.end - encounterClock(x, time));
+      if (!remaining.length)
+        return;
+      const timer = setTimeout(() => setTick(nowMs() - epochRef.current), Math.max(12, Math.min(...remaining) + 15));
+      return () => clearTimeout(timer);
+    }, [tick, reducedMotion, office.live]);
     React.useEffect(() => {
       ensureStyle();
       const eng = engRef.current;
@@ -12276,7 +13006,7 @@ function createScene(React, paint) {
         return;
       const measure = () => {
         const cw = el.clientWidth || 720;
-        const stageW = Math.max(paint ? 320 : MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE));
+        const stageW = Math.max(paint ? Array.isArray(officeEvents) ? 1 : 320 : MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE));
         const s = Math.round(stageW / 720 * 1000) / 1000;
         setScale((prev) => Math.abs(prev - s) > 0.002 ? s : prev);
       };
@@ -12331,7 +13061,7 @@ function createScene(React, paint) {
       }, delay);
       return () => clearTimeout(timer);
     }, [gag]);
-    const frameStyle = { "--u": scale + "px", fontSize: Math.round(11 * scale) + "px", width: 720 * scale + "px", aspectRatio: paint ? "1" : undefined, minWidth: paint ? 320 : undefined, maxWidth: paint ? "100%" : undefined, margin: "auto" };
+    const frameStyle = { "--u": scale + "px", fontSize: Math.round(11 * scale) + "px", width: 720 * scale + "px", aspectRatio: paint ? "1" : undefined, minWidth: paint ? Array.isArray(officeEvents) ? 0 : 320 : undefined, maxWidth: paint ? "100%" : undefined, margin: "auto" };
     const stageAria = `像素办公室场景 · ${PERIOD_LABEL[period]}${reducedMotion ? " · 低动效" : ""}`;
     const actorEls = visible.map((v) => {
       const { id, name, look, x, y, w: spriteW, h: spriteH, opacity, flags, state } = v;
@@ -12340,17 +13070,17 @@ function createScene(React, paint) {
       const isFixed = v.actor.kind === "fixed";
       const roleDesc = isFixed ? member.role ? String(member.role) : SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : "" : member.benchPriority === 1 ? "PPT 主管" : v.actor.kind === "intern" ? `实习生${v.actor.mentorId ? "，跟随" + (nameOfMember(view, v.actor.mentorId, view.selfId) || "带教者") : ""}` : "临时成员";
       const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? "，任务：" + member.task : ""}，点击查看成员`;
-      const seated = paint && isFixed && v.actor.place === "seat";
+      const seated = paint && isFixed && v.actor.place === "seat" && !v.encounter?.move;
       const k = paint ? seated ? 1.52 : v.actor.kind === "intern" ? 1.2 : 1.4 : 1;
       const style = { left: px(x), top: py(y), width: pw(spriteW * k), height: ph(spriteH * k), opacity, zIndex: Math.round(y), pointerEvents: "auto" };
       const children = [];
       if (seated)
         style.clipPath = "inset(0 0 31% 0)";
-      if (paint && v.actor.place === "bench")
+      if (paint && v.actor.place === "bench" && !v.encounter?.move)
         style.clipPath = "inset(0 0 42% 0)";
       if (v.ghost)
         children.push(spriteEl(v.ghost, look, "dms-actor__ghost", { left: "calc(-3 * var(--u))", top: 0 }));
-      children.push(spriteEl(v.pose, look));
+      children.push(spriteEl(v.pose, look, undefined, v.encounter?.face < 0 ? { transform: "scaleX(-1)" } : undefined));
       return h("button", {
         key: "actor-" + id,
         type: "button",
@@ -12359,6 +13089,8 @@ function createScene(React, paint) {
         "data-member": id,
         "data-state": state,
         "data-pose": v.pose,
+        "data-encounter": v.encounter?.role,
+        "data-encounter-phase": v.encounter?.phase,
         "aria-label": label,
         title: label,
         onClick: () => emit("openMember", member.id)
@@ -12375,6 +13107,23 @@ function createScene(React, paint) {
         labelStyle.fontSize = fixed ? "1.3em" : "1em";
         if (fixed)
           labelStyle.top = ph(floorY(y) + (v.actor.seat === 0 ? 9 : 20));
+      }
+      const settled = v.encounter?.move && (v.encounter.phase === "transfer" || v.encounter.phase === "speak");
+      if (settled) {
+        const peer = visible.find((row) => row.id === v.encounter.peer);
+        if (peer) {
+          const scaleSafe = Math.max(0.3, scale);
+          const maxY = paint ? 720 : STAGE.h;
+          const peerY = floorY(peer.y) + (paint ? peer.actor.place === "seat" ? peer.actor.seat === 0 ? 9 : 20 : 7 : 2);
+          const shift = Math.max(29, 16 / scaleSafe);
+          const targetY = peerY + shift + 17 < maxY ? Math.max(floorY(y) + 7, peerY + shift) : Math.min(floorY(y) - 16, peerY - shift);
+          labelStyle.left = px(clamp3(x, 80, STAGE.w - 80));
+          labelStyle.top = ph(clamp3(targetY, 7, maxY - 23));
+          labelStyle.transform = "translateX(-50%)";
+          labelStyle.maxWidth = pw(156);
+          labelStyle.fontSize = Math.max(10, 13 * scale) + "px";
+          labelStyle.zIndex = 7;
+        }
       }
       const prog = v.progress;
       let progEl = null;
@@ -12422,7 +13171,7 @@ function createScene(React, paint) {
         tags.push(h("span", { key: "lim", className: "dms-tag dms-tag--limit" }, "限流等待"));
       if (v.flags.gag)
         tags.push(h("span", { key: "gag", className: "dms-tag dms-tag--gag" }, "收起手机"));
-      labelEls.push(h("div", { key: "lab-" + id, className: "dms-actorlabel", style: labelStyle }, progEl, h("button", {
+      labelEls.push(h("div", { key: "lab-" + id, className: "dms-actorlabel", "data-actor-label": id, "data-encounter-label": settled ? "visitor" : undefined, style: labelStyle }, progEl, h("button", {
         type: "button",
         className: "dms-plate",
         "data-state": state,
@@ -12471,6 +13220,48 @@ function createScene(React, paint) {
           emit("openMessage", b.msgId);
       }
     }, b.text, b.kind === "typing" ? h("span", { className: reducedMotion ? "" : "dms-typing" }, "•••") : null));
+    const setHold = (id, key, on) => {
+      const time = nowMs() - epochRef.current;
+      holdEncounter(encounters, id, key, on, time);
+      setTick(time);
+    };
+    const sceneHeight = paint ? 720 : STAGE.h;
+    const liveBubbleEls = liveBubbles.flatMap((b) => {
+      const open = b.ref != null ? "定位原文" : b.taskId != null ? "查看任务" : "";
+      const label = b.text + (open && open !== b.text ? "，" + open : "");
+      const tail = h("svg", { key: "tail-" + b.id, viewBox: "0 0 " + STAGE.w + " " + sceneHeight, preserveAspectRatio: "none", "aria-hidden": "true", className: "dms-enc-tail" }, h("polygon", { points: b.tail.map((p) => p.join(",")).join(" "), fill: b.board ? "#e7f6e9" : "#fff8e6", stroke: b.board ? "#24554d" : "#2a2233", strokeWidth: 1.4 }));
+      const content = h(open ? "button" : "div", {
+        key: "encounter-" + b.id,
+        type: open ? "button" : undefined,
+        className: "dms-bubble dms-enc-bubble",
+        role: open ? undefined : "status",
+        "data-encounter-bubble": b.id,
+        "data-speaker": b.memberId ?? undefined,
+        "data-board-encounter": b.board ? "true" : undefined,
+        "aria-label": label,
+        title: label,
+        style: { left: px(b.rect.x), top: ph(b.rect.y), width: pw(b.rect.w), height: ph(b.rect.h), fontSize: b.fontPx + "px", lineHeight: b.linePx + "px", padding: b.padY + "px " + b.padX + "px", borderWidth: b.border + "px" },
+        onMouseEnter: () => setHold(b.id, "hover", true),
+        onMouseLeave: () => setHold(b.id, "hover", false),
+        onFocus: () => setHold(b.id, "focus", true),
+        onBlur: () => setHold(b.id, "focus", false),
+        onClick: open ? () => b.ref != null ? emit("openMessage", b.ref) : emit("openTask", b.taskId) : undefined
+      }, ...b.visualLines.map((line, i) => h("span", { key: i, className: "dms-enc-line", "data-encounter-line": i }, line)), b.showTask ? h("small", { key: "action", className: "dms-enc-action", style: { fontSize: b.actionPx + "px", lineHeight: b.actionLinePx + "px", marginTop: b.actionGap + "px" } }, "查看任务") : null);
+      return [tail, content];
+    });
+    const exchangePapers = office.papers.flatMap((p) => {
+      const a = posById.get(p.from), b = posById.get(p.to);
+      if (!a || !b)
+        return [];
+      const hand = Math.sign(b.x - a.x) * 10;
+      const x = a.x + hand + (b.x - a.x - hand * 2) * p.p, y = floorY(a.y) + (floorY(b.y) - floorY(a.y)) * p.p;
+      return [h("span", { key: p.id, className: "dms-enc-paper", "data-encounter-paper": p.id, "aria-hidden": "true", style: {
+        left: px(x),
+        top: ph(y - (paint ? 20 : 14) - Math.sin(p.p * Math.PI) * 8),
+        width: pw(paint ? 18 : 14),
+        height: ph(paint ? 23 : 17)
+      } })];
+    });
     const hotspots = [];
     if (paint)
       for (const [title, x, y, w, hgt, click] of [["任务白板", 300, 12, 316, 70, props.openBoard], ["打开会议室", 306, 90, 390, 100, () => emit("openChat", "meeting")], ["成果柜", 570, 245, 130, 32, props.openCabinet], ["复审收件盘", 566, 492, 138, 42, props.openBoard]])
@@ -12603,7 +13394,7 @@ function createScene(React, paint) {
     }, layout.queued.length ? h("details", { className: "dms-waitlist" }, h("summary", { className: "dms-waitlist__title" }, "候位成员（" + layout.queued.length + "）"), h("ul", { className: "dms-waitlist__list" }, layout.queued.map((a) => {
       const mentor = a.mentorId && nameOfMember(view, a.mentorId, view.selfId);
       return h("li", { key: a.id }, h("button", { type: "button", className: "dms-waitlist__item", onClick: () => emit("openMember", a.id) }, a.name + " · " + (STATE_LABEL[a.state] || "状态未知") + (mentor ? " · 带教：" + mentor : "")));
-    }))) : null, paint ? h("button", { type: "button", title: large ? "还原" : "放大工位", onClick: () => enlarge(!large), style: { position: large ? "fixed" : "absolute", top: 5, right: 5, zIndex: 10, background: "#252940", border: "2px solid #69f3c3", color: "#fff2d2", fontSize: 18, cursor: "pointer" } }, large ? "×" : "⛶") : null, h("div", { className: "dms-scroll" }, h("div", { className: "dms-frame", style: frameStyle }, paint ? h("canvas", { ref: canvas, width: 720, height: 720, "aria-hidden": true, style: { position: "absolute", inset: 0, width: "100%", height: "100%", imageRendering: "pixelated" } }) : layer(sc.bg), h("div", { className: "dms-actors", style: { zIndex: 1 } }, actorEls), paint ? null : layer(sc.fg), h("div", { className: "dms-screens", "aria-hidden": "true" }, monEls), h("div", { className: "dms-fx", "aria-hidden": "true" }, fxEls), h("div", { className: "dms-labels" }, labelEls, fileEls, hotspots, popover, bubbleEls))));
+    }))) : null, paint ? h("button", { type: "button", title: large ? "还原" : "放大工位", onClick: () => enlarge(!large), style: { position: large ? "fixed" : "absolute", top: 5, right: 5, zIndex: 10, background: "#252940", border: "2px solid #69f3c3", color: "#fff2d2", fontSize: 18, cursor: "pointer" } }, large ? "×" : "⛶") : null, h("div", { className: "dms-scroll" }, h("div", { className: "dms-frame", style: frameStyle }, paint ? h("canvas", { ref: canvas, width: 720, height: 720, "aria-hidden": true, style: { position: "absolute", inset: 0, width: "100%", height: "100%", imageRendering: "pixelated" } }) : layer(sc.bg), h("div", { className: "dms-actors", style: { zIndex: 1 } }, actorEls), paint ? null : layer(sc.fg), h("div", { className: "dms-screens", "aria-hidden": "true" }, monEls), h("div", { className: "dms-fx", "aria-hidden": "true" }, fxEls, exchangePapers), h("div", { className: "dms-labels" }, labelEls, fileEls, hotspots, popover, bubbleEls, liveBubbleEls))));
   };
 }
 var SCENE_VERSION = VERSION;
@@ -13956,6 +14747,7 @@ function MathFlow({sid,sidebar}) {
   const drafts=new Map()
   function Thread({g,by,sidebar,choose,switcher}){
     const sid=g.sid,[rawSnap,set]=R.useState({}),[notice,tell]=R.useState(''),[sending,lock]=R.useState(false),[draft,edit]=R.useState(drafts.get(sid)||''),[picker,pick]=R.useState(false),[tick,refresh]=R.useState(0),log=R.useRef(null),follow=R.useRef(true),busy=R.useRef(false)
+    const [officeSync,resetOfficeSync]=R.useState(0)
     const source=rawSnap&&rawSnap.sid===sid?rawSnap:{}
     const links=source.t?.professional?.blind?[]:source.t?.links||[]
     const snap=source.c&&links.length?{...source,c:{...source.c,chat:[...(source.c.chat||[]),...links].sort((a,b)=>a.at-b.at)}}:source
@@ -14021,7 +14813,7 @@ function MathFlow({sid,sidebar}) {
           const gate=hxGate.current,epoch=gate.epoch,h=!gate.pending?post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}):null
           const [t,c,v]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),Date.now()>=retryCrewAt?crew({action:'view'}):null,h]);if(dead)return
           if(c.status==='rejected')retryCrewAt=Date.now()+60000
-          if(!busy.current)set(old=>snapshot(old,t,c,sid,Date.now()))
+          if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
           if(h&&hxSid.current===sid&&hxGate.current.epoch===epoch&&!hxGate.current.pending){
             const data=v.status==='fulfilled'?hxRead(v.value,sid):null
             setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
@@ -14034,7 +14826,7 @@ function MathFlow({sid,sidebar}) {
       document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);window.addEventListener('online',wake)
       wakeRef.current=wake
       load();return()=>{wakeRef.current=null;dead=true;clearTimeout(timer);document.removeEventListener('visibilitychange',wake);window.removeEventListener('focus',wake);window.removeEventListener('online',wake)}
-    },[sid,g.busy,tick,hxOffset])
+    },[sid,g.busy,tick,hxOffset,officeSync])
     const [page,view]=R.useState(homePage)
     const recap=R.useRef(null),[jump,requestJump]=R.useState(null)
     R.useEffect(()=>{
@@ -14208,7 +15000,7 @@ function MathFlow({sid,sidebar}) {
         e?.currentTarget?.parentElement.querySelector('.r-switch[open]')?.removeAttribute('open')
         view('流程');requestJump({sid})
       }},'本群复盘'):null,switcher,
-      h('button',{type:'button',title:'刷新','aria-label':'刷新',onClick:()=>refresh(n=>n+1),style:{background:'none',color:'#adb6c7',border:0,fontSize:18}},'↻'))
+      h('button',{type:'button',title:'刷新','aria-label':'刷新',onClick:()=>{resetOfficeSync(n=>n+1);refresh(n=>n+1)},style:{background:'none',color:'#adb6c7',border:0,fontSize:18}},'↻'))
     const locateAlert=locateNote?h('div',{role:'alert','data-locate-missing':'',style:{margin:'4px 9px 8px',padding:'6px 10px',background:'#402430',color:'#ffbec6',borderRadius:8,fontSize:12,overflowWrap:'anywhere'}},locateNote,' ',btn('知道了',()=>setLocateNote(''))):null
     const sheet={padding:12,overflow:'auto',minHeight:0,overflowWrap:'anywhere',lineHeight:1.65},tile={padding:12,marginBottom:9,background:'#1b2435',borderRadius:12,border:'1px solid #ffffff12'}
     const files=pro?.blind?[]:(snap.t?.files||[]).map(f=>wgr3?.artifactPanel?.withTrace?.(f,snap.c,name)??f)
@@ -14311,25 +15103,26 @@ function MathFlow({sid,sidebar}) {
     const current=source.c?.root===sid&&Array.isArray(source.c.chat)?source.c:null
     if(WGRoom&&(page==='工位'||(page==='会议室'&&current))){
       // Isolate the read-only first frame so the first real snapshot still replays as history.
-      const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
+      const officeReady=source.officeSync===officeSync
+      const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused||pro?.paused,blind:!!(current?.blind||pro?.blind),err:source.err,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current||page==='工位'&&!officeReady,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
         focusMessageId:locateRef,board:wgr3.office.boardTasks(team,current,sid),
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
           state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,live:m.live,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
-      const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,send:bridgeSend,discussionTask:bridgeDiscussionTask,
+      function openTask(id){
+        const active=snapRef.current
+        if(!active||active.sid!==sid||active.err||active.t?.professional?.blind||active.c?.root!==sid||active.c.blind||active.c.paused||
+          !wgr3.taskBoard?.boardRows(active.c,sid).some(t=>t.id===id))return false
+        view('流程');requestJump({sid});return true
+      }
+      const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,openTask,send:bridgeSend,discussionTask:bridgeDiscussionTask,
         openFile:id=>{selectFile(id);view('成果')}}
-      const handoffs=page==='工位'&&!pro?.blind?wgr3.wg1.handoffs(snapshot):[]
-      const who=t=>directory.get(t.ownerId)?.name||titles.get(t.ownerId)||t.owner||'成员'
+      // Remount on a manual resync so the next authoritative snapshot is a quiet baseline.
+      const sceneKey=current&&(page!=='工位'||officeReady)?sid:'loading:'+sid
       return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
-        h(WGRoom,{key:current?sid:'loading:'+sid,snapshot,ops,page}),
-        handoffs.length?h('details',{key:'handoff:'+sid,style:{position:'absolute',bottom:8,right:8,zIndex:12,maxWidth:'90%',maxHeight:'65%',overflow:'auto',background:'#192539',color:'#e8fff6',border:'2px solid #69dcb4',borderRadius:6,padding:'6px 10px',fontSize:12}},
-          h('summary',{style:{cursor:'pointer',overflowWrap:'anywhere'}},'交接 · '+who(handoffs[0])+' → 主控 · '+[wgr3.office.taskSummary(handoffs[0].title),handoffs[0].state,handoffs[0].brief,handoffs[0].next].filter(Boolean).join(' · ')+(handoffs.length>1?' ('+handoffs.length+')':'')),
-          ...handoffs.map(t=>h('article',{key:t.id,style:{padding:'8px 0',maxWidth:320,overflowWrap:'anywhere'}},
-            h('b',null,wgr3.office.taskSummary(t.title)),h('div',null,who(t)+' → 主控 · '+t.state),
-            h('div',null,t.brief,t.next?' · 下一步：'+t.next:''),t.ref&&btn('定位消息',()=>{setLocateOriginal(null);setLocateRef(t.ref);view('会议室')}),
-            h('details',null,h('summary',null,'查看依据'),h('div',null,[t.id,t.result,t.review,t.evidence].filter(Boolean).join(' · '))))),btn('查看流程',ops.openBoard)):null))
+        h(WGRoom,{key:sceneKey,snapshot,ops,page})))
     }
     if(page==='工位'&&Office){
       const present=team.filter(m=>m.sid===sid||m.live||reachable.has(m.sid)||g.ids.includes(m.sid)&&m.state!=='历史成员')

@@ -244,6 +244,16 @@ const POSE_BUILDERS = {
     c.rect(5, 14, 3, 3, 's')
     c.rect(2, 10, 5, 8, 'x'); c.vline(3, 6, 4, 'x'); c.px(4, 11, 'y'); c.rect(3, 14, 3, 1, 'T')
   },
+  give(c, look) {
+    base(c, look, { legs:'tight', noArms:true })
+    armDown(c, 'L')
+    c.rect(19,18,4,4,'c'); c.rect(21,18,4,2,'s')
+  },
+  take(c, look) {
+    base(c, look, { legs:'tight', noArms:true })
+    armDown(c, 'L')
+    c.rect(19,17,4,4,'c'); c.rect(21,16,4,3,'s')
+  },
   readA(c, look) { poseRead(c, look, 0) },
   readB(c, look) { poseRead(c, look, 1) },
   penA(c, look) { posePen(c, look, 0) },

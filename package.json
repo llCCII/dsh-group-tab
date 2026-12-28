@@ -1,6 +1,6 @@
 {
   "name": "dsh-workgroup-room3",
-  "version": "3.0.0-rc.27",
+  "version": "3.0.0-rc.28",
   "private": true,
   "description": "DSH 中文工作群：查看多智能体职责、任务进度和协作简报",
   "type": "module",
