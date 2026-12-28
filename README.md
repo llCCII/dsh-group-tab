@@ -1,8 +1,22 @@
-# 工作群 · DSH Desktop 协作侧栏
+![工作群：给 AI 团队一间像素办公室，查看开发、测试、文档和复核工位](docs/pixel-office.png)
+
+# Workgroup · DSH Desktop 工作群
+
+[![CI](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml/badge.svg)](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-69dfbd)](LICENSE) [安装指南](#安装与卸载) · [反馈问题](https://github.com/llCCII/dsh-group-tab/issues)
+
+**A pixel office for your AI agents.** See who’s working, trace decisions back to messages, and review handoffs in one sidebar.
 
 在 DSH Desktop 侧栏查看谁在工作、交付了什么、哪里需要接手。从会议室摘要可以回到原消息，从群头可以直接打开复盘。
 
-**3.0.0-rc.27**：会议室为近期摘要保留空间，历史消息单独滚动。成员结束本轮运行后，即使工单还没关闭，工位也不再显示“工作中”。
+## 一次修复，四个人怎么接力？
+
+测试发现清空搜索框后列表仍为空。开发提交修复，复核成员重跑三个用例，主控核对后交付。**提交和交付分开显示**，你能看出下一步该找谁。
+
+![协作动图：发现问题、提交修复、独立复核、验收交付](docs/handoff.gif)
+
+*封面和动图使用虚构任务演示协作过程，并非实时录屏。* [查看静态图](docs/handoff.png)
+
+## 六个视图
 
 | 页面 | 用途 |
 | --- | --- |
@@ -15,7 +29,14 @@
 
 群头的「本群复盘」用于回看本群；提交、验收和交付是不同状态。盲审和缺失授权时，界面不会补造证据。固定群失联时不会自动换到另一个可操作群。
 
+<details>
+<summary>展开查看：本群简报示意图</summary>
+
 ![合成演示图：本群简报页面结构，不是实机截图](docs/example-review.svg)
+
+</details>
+
+如果工作群帮你少翻了几次聊天记录，欢迎给仓库点一颗 **Star**。也欢迎在 Issues 分享你的多智能体协作场景。
 
 ## 安装与卸载
 
