@@ -6,7 +6,7 @@ const root=fileURLToPath(new URL('.',import.meta.url))
 const read=name=>readFileSync(join(root,'client',name+'.js'),'utf8')
 const components=['wg1','office','composer','message-model','chat-list','session-time','timeline','member-panel','chat-bridge','session-list','artifact-panel','task-board']
 const modules=components.map(name=>{
-  const source=read(name).replace(/^import \{taskSummary,workBrief\} from '\.\/brief\.js'$/m,()=>read('brief')),key=name.replace(/-(.)/g,(_,c)=>c.toUpperCase())
+  const source=read(name).replace(/^import \{taskSummary,(?:officeTaskTitle,)?workBrief\} from '\.\/brief\.js'$/m,()=>read('brief')),key=name.replace(/-(.)/g,(_,c)=>c.toUpperCase())
   const properties=[...source.matchAll(/^export (?:const|function) (\w+)/gm)].map(m=>m[1])
   const main=source.match(/^export default (?:function )?(\w+)/m)?.[1]
   if(main)properties.push(main,'default:'+main)

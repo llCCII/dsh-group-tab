@@ -1,4 +1,4 @@
-import {taskSummary,workBrief} from './brief.js'
+import {taskSummary,officeTaskTitle,workBrief} from './brief.js'
 export {taskSummary};
 // Floor coordinates are in logical pixels. Every desk opens onto a horizontal aisle.
 const W=384, ink='#252940', cream='#fff2d2', mint='#69f3c3', gold='#ffca66'
@@ -30,11 +30,11 @@ export function movements(chat,old,tasks,previous,root){
 export function boardTasks(team,crew,root){
  if(crew?.blind||crew?.root&&crew.root!==root)return []
  const tasks=(crew?.tasks||[]).filter(t=>(!t.root||t.root===root)&&(!t.groupId||t.groupId===root))
- const step=m=>m?.live&&taskSummary(m.steps?.list?.find(v=>v.status==='in_progress')?.label)
- const titles=tasks.filter(t=>t.state==='执行中').map(t=>step(team.find(m=>m.sid===t.ownerId))||taskSummary(t.title))
+ const step=m=>m?.live&&officeTaskTitle(m.steps?.list?.find(v=>v.status==='in_progress')?.label)
+ const titles=tasks.filter(t=>t.state==='执行中').map(t=>step(team.find(m=>m.sid===t.ownerId))||officeTaskTitle(t.title))
  if(!titles.length&&!tasks.length){
    const active=team.find(m=>m.sid===root&&m.live)||team.find(m=>m.live)
-   if(active)titles.push(step(active)||taskSummary(crew?.goal))
+   if(active)titles.push(step(active)||officeTaskTitle(crew?.goal))
  }
  return [...new Set(titles.filter(Boolean))].slice(0,3)
 }

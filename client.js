@@ -11,6 +11,15 @@ function taskSummary(value){
  const action=text.split(/[。；\n]/)[0].trim()
  return action.length<=24&&!noise.test(action)?action:''
 }
+function officeTaskTitle(value){
+ const visible=clean(value).replace(/^(?:当前任务|正在|任务|本轮)[:： ]*/,'')
+ const variants=(visible.match(/(?:旧版|新版)[A-Za-z0-9]+[：:]/g)||[]).length>=2
+ const title=variants?visible:visible.split(/[。；\n]/)[0]
+ const lines=title.replace(/[ \t]+(?:旧版|新版)(?=[A-Za-z0-9])/g,m=>'\n'+m.trim()).replace(/\n{3,}/g,'\n\n').trim()
+ if(!lines||noise.test(lines)||/^\d+[.、）]|^\s*[-*] |\n\s*\d+[.、]/.test(lines))return ''
+ const chars=[...lines]
+ return chars.length>180?chars.slice(0,179).join('')+'…':lines
+}
 function workBrief(m,t){
  const raw=clean(m?.text), title=taskSummary(t?.title)
  if(m?.kind==='claim')return '开始处理'+(taskSummary(raw)||title||'任务')
@@ -452,9 +461,30 @@ function activityCards(rows,taskRows,authors){
   return {cards,highlights}
 }
 
+const TEA_IDLE_MS=120000
+function teaState(state,member,at,now,open){
+  if(member.live||open||!['idle','resting'].includes(state))return state==='resting'?'idle':state
+  return Number.isSafeInteger(at)&&at>=0&&now-at>=TEA_IDLE_MS?'resting':'idle'
+}
+function placeOfficeMembers(members){
+  const claimed=new Set(), extras=[]
+  const result=members.map((m,i)=>{
+    if(m.mentorId)return {...m,seat:null}
+    if(Number.isInteger(m.seat)&&m.seat>=0&&m.seat<=6&&!claimed.has(m.seat)){claimed.add(m.seat);return m}
+    extras.push(i);return {...m,seat:null}
+  })
+  let seat=1
+  for(const i of extras){
+    while(seat<=6&&claimed.has(seat))seat++
+    if(seat>6)break
+    claimed.add(seat)
+    result[i]={...result[i],seat:seat++,seatPromoted:true}
+  }
+  return result
+}
 function projector(root,core){
   let bridge=createWG1(root),events=[],rev=-1,paused,targets=new Map(),tasks=new Map(),members=new Map(),last
-  const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root)
+  const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root),revivals=new Map()
   const readKey='wg1:read:'+root
   let read=[]
   try{read=list(JSON.parse(sessionStorage.getItem(readKey)))}catch{}
@@ -485,7 +515,7 @@ function projector(root,core){
         if(!old||old.name!==p.name||old.mentorId!==p.mentorId||old.seat!==p.seat)
           add(old?'member.updated':'member.joined',a,{memberId:a,name:p.name,seat:p.seat,mentorId:p.mentorId},null,at,replay)
         if(old?.fault?.state!==p.fault?.state){
-          if(old?.fault)add('fault.recovered',a,{memberId:a})
+          if(old?.fault)add('fault.recovered',a,{memberId:a,kind:old.fault.state,evidenced:true})
           if(p.fault)add('fault.'+({offline:'network',limited:'rate_limited'}[p.fault.state]||p.fault.state),a,{memberId:a,reason:p.reason})
         }
         members.set(a,p)
@@ -529,14 +559,35 @@ function projector(root,core){
       const name=firstTitle(activity.get(m.sid)?.name,m.name,'成员')
       return {name,role:firstTitle(memberRoles.get(m.sid),m.role,m.duty,core.SEAT_ROLES?.includes(name)?name:'')}
     }
+    const openOwners=new Set(),completed=new Map()
+    for(const t of taskRows.values()){
+      if(!finished.has(t.state)){openOwners.add(t.ownerId);continue}
+      if(!['已验收','已交付','completed','delivered'].includes(t.state))continue
+      const stamp=time(t.updatedAt)
+      if(stamp!=null)completed.set(t.ownerId,Math.max(stamp,completed.get(t.ownerId)??0))
+    }
     const people=next.members.map(person=>{
       const m=activity.get(person.id)
       if(!m)return person
       const visual=m.employeeId===EMPLOYEE_LEAD_PPT?{...person,benchPriority:1}:person
-      if(s.readOnly||s.paused||m.wgFault)return visual
+      if(s.readOnly||s.paused)return visual
+      const reviveAt=time(m.wgReviveAt)
+      const known=revivals.get(m.sid)
+      if(reviveAt!=null){
+        revivals.set(m.sid,Math.max(reviveAt,known??-1))
+        if(last&&known!==reviveAt&&reviveAt>(known??-1)&&!s.replay&&m.live&&reviveAt<=now&&now-reviveAt<10000)
+          fx.push({type:'revive',id:'revive:'+m.sid+':'+reviveAt,refId:m.sid,from:m.sid,to:m.sid,at:reviveAt})
+      }
+      if(m.wgFault)return m.wgFault.state==='token-limit'?{...visual,state:'token-limit',progress:null,reason:'已达 Token 上限'}:visual
       // An open ticket survives turn/end. Only explicit runtime evidence overrides it.
       const stopped=m.live===false&&['working','thinking'].includes(person.state)
-      const state=m.state==='卡住'?'blocked':stopped?'idle':m.live&&['idle','resting'].includes(person.state)?'working':person.state
+      const prior=m.state==='卡住'?'blocked':stopped?'idle':m.live&&['idle','resting'].includes(person.state)?'working':person.state
+      // A started or unsuccessful turn supersedes historical ticket completions.
+      const ticketAt=m.wgCompletedAt===null?-1:completed.get(m.sid)??-1
+      const stamp=Math.max(time(m.wgCompletedAt)??-1,ticketAt)
+      const open=openOwners.has(m.sid)
+      const state=teaState(prior,m,stamp,now,open)
+      const teaAt=!m.live&&!open&&state==='idle'&&stamp>=0?stamp+TEA_IDLE_MS:null
       const progress=stopped?null:state==='working'&&Number.isFinite(m.progress)&&m.progress>=0&&m.progress<=1?m.progress:person.progress
       const latest=s.replay?null:rows.findLast(c=>!c.replay&&visible.has(c.id)&&(!replyKey(c)||visibleReply(c))&&(
         c.kind==='user'&&receives(c,m.sid)||c.kind==='chat'&&c.sid===m.sid))
@@ -546,7 +597,7 @@ function projector(root,core){
         const until=latest.at+(typing?90000:8500)
         if(now<until)signal={id:latest.id,until,typing:!!typing,text:own?latest.text.slice(0,16):typing?'正在回复':'收到消息'}
       }
-      return {...visual,state,progress,signal,reason:state==='blocked'?m.reason||person.reason:person.reason}
+      return {...visual,state,progress,signal,teaAt,workTime:s.blind?null:m.workTime,reason:state==='blocked'?m.reason||person.reason:person.reason}
     })
     const live=new Set(fresh.filter(e=>!e.replay).map(e=>e.payload.messageId||e.actorId))
     const effects=next.effects.filter(e=>live.has(e.refId)&&e.at>=now-6000&&!last?.effects.some(x=>x.id===e.id)&&
@@ -614,11 +665,18 @@ function createRoom(R,core,scene,paint){
       setView(session(snapshot))
       return ()=>{live.current=null}
     },[session,snapshot])
+    R.useEffect(()=>{
+      if(page!=='工位'||!view||snapshot.blind||snapshot.err||snapshot.paused||snapshot.readOnly)return
+      const next=Math.min(...view.members.map(m=>m.teaAt??Infinity))
+      if(!Number.isFinite(next))return
+      const timer=setTimeout(()=>{if(live.current===snapshot)setView(session(snapshot))},Math.max(0,next-Date.now()))
+      return ()=>clearTimeout(timer)
+    },[page,view,session,snapshot])
     if(!view||snapshot.blind||snapshot.err||view.selfId!=='user:'+snapshot.root)return null
     const office=page==='工位'
     const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
     const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
-    const sceneView=office?{...view,members:view.members.map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
+    const sceneView=office?{...view,members:placeOfficeMembers(view.members).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
     return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
       ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }
@@ -667,7 +725,7 @@ function wgActions(root,current,ops){
   }
 }
 
-return Object.freeze({taskSummary,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,createOfficeEncounters,projector,createRoom,wgActions})})(),
+return Object.freeze({taskSummary,officeTaskTitle,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,createOfficeEncounters,TEA_IDLE_MS,teaState,placeOfficeMembers,projector,createRoom,wgActions})})(),
 office:(()=>{
 'use strict';
 // Display only. Keep original evidence on the source record.
@@ -678,6 +736,15 @@ function taskSummary(value){
  if(/^\d+[.、）]|^\s*[-*] |\n\s*\d+[.、]/.test(text))return ''
  const action=text.split(/[。；\n]/)[0].trim()
  return action.length<=24&&!noise.test(action)?action:''
+}
+function officeTaskTitle(value){
+ const visible=clean(value).replace(/^(?:当前任务|正在|任务|本轮)[:： ]*/,'')
+ const variants=(visible.match(/(?:旧版|新版)[A-Za-z0-9]+[：:]/g)||[]).length>=2
+ const title=variants?visible:visible.split(/[。；\n]/)[0]
+ const lines=title.replace(/[ \t]+(?:旧版|新版)(?=[A-Za-z0-9])/g,m=>'\n'+m.trim()).replace(/\n{3,}/g,'\n\n').trim()
+ if(!lines||noise.test(lines)||/^\d+[.、）]|^\s*[-*] |\n\s*\d+[.、]/.test(lines))return ''
+ const chars=[...lines]
+ return chars.length>180?chars.slice(0,179).join('')+'…':lines
 }
 function workBrief(m,t){
  const raw=clean(m?.text), title=taskSummary(t?.title)
@@ -728,11 +795,11 @@ function movements(chat,old,tasks,previous,root){
 function boardTasks(team,crew,root){
  if(crew?.blind||crew?.root&&crew.root!==root)return []
  const tasks=(crew?.tasks||[]).filter(t=>(!t.root||t.root===root)&&(!t.groupId||t.groupId===root))
- const step=m=>m?.live&&taskSummary(m.steps?.list?.find(v=>v.status==='in_progress')?.label)
- const titles=tasks.filter(t=>t.state==='执行中').map(t=>step(team.find(m=>m.sid===t.ownerId))||taskSummary(t.title))
+ const step=m=>m?.live&&officeTaskTitle(m.steps?.list?.find(v=>v.status==='in_progress')?.label)
+ const titles=tasks.filter(t=>t.state==='执行中').map(t=>step(team.find(m=>m.sid===t.ownerId))||officeTaskTitle(t.title))
  if(!titles.length&&!tasks.length){
    const active=team.find(m=>m.sid===root&&m.live)||team.find(m=>m.live)
-   if(active)titles.push(step(active)||taskSummary(crew?.goal))
+   if(active)titles.push(step(active)||officeTaskTitle(crew?.goal))
  }
  return [...new Set(titles.filter(Boolean))].slice(0,3)
 }
@@ -1030,7 +1097,7 @@ function createOffice(R){
  }
 }
 
-return Object.freeze({taskSummary,workBrief,seat,aisle,movements,boardTasks,fixture,paint,createOffice})})(),
+return Object.freeze({taskSummary,officeTaskTitle,workBrief,seat,aisle,movements,boardTasks,fixture,paint,createOffice})})(),
 composer:(()=>{
 'use strict';
 // 工作群 B4 输入组件（独立可挂载，无宿主依赖）
@@ -7069,7 +7136,7 @@ function onFaultRecovered(state, ev, p, t) {
   let touched = false;
   if ("kind" in p && p.kind != null) {
     const kind = normalizeFaultKind(p.kind);
-    if (kind && kind !== "quota" && m.faults.delete(kind))
+    if (kind && (kind !== "quota" || p.evidenced === true) && m.faults.delete(kind))
       touched = true;
   } else {
     for (const kind of ["offline", "limited", "failed"]) {
@@ -11188,7 +11255,7 @@ function layoutEncounterBubbles(items, heads, height, scale, measureText) {
 
 // client/dumate-scene/src/fx.mjs
 var CHEER_MS = 4200;
-var FAULT_STATES = ["quota", "offline", "failed"];
+var FAULT_STATES = ["quota", "token-limit", "offline", "failed"];
 function createEngine() {
   return {
     hydrated: false,
@@ -11589,7 +11656,7 @@ function celebrationView(engine, t) {
 // client/dumate-scene/src/encounters.mjs
 var obstacles = [...WALLS, ...obstacleBoxes()].map((r) => r.x1 === undefined ? { x1: r.x, y1: r.y, x2: r.x + r.w, y2: r.y + r.h } : r);
 var inBox = (b, x, y, m) => x > b.x1 - m && x < b.x2 + m && y > b.y1 - m && y < b.y2 + m;
-var badState = new Set(["quota", "offline", "limited", "failed", "blocked"]);
+var badState = new Set(["quota", "token-limit", "offline", "limited", "failed", "blocked"]);
 var STEP = 8;
 var W = 90;
 var H = 58;
@@ -11979,7 +12046,8 @@ var STATE_LABEL = {
   waiting: "等待",
   blocked: "阻塞",
   resting: "休息",
-  quota: "余额不足",
+  quota: "额度用尽",
+  "token-limit": "已达 Token 上限",
   offline: "断网",
   limited: "限流等待",
   failed: "失败"
@@ -12018,7 +12086,7 @@ function frameAt(frames, timeMs) {
 }
 function jobOf(actor) {
   if (actor.kind === "fixed")
-    return ["boss", "coder", "paper", "draw", "search", "review", "analyst"][actor.seat];
+    return actor.member?.seatPromoted ? "temp" : ["boss", "coder", "paper", "draw", "search", "review", "analyst"][actor.seat];
   if (actor.kind === "bench")
     return "temp";
   if (actor.kind === "intern")
@@ -12290,7 +12358,7 @@ var FILE_CHIP_LABEL = {
 };
 var APP_BY_JOB = { boss: "code", coder: "code", paper: "doc", draw: "art", search: "doc", review: "doc", analyst: "calc", temp: "code", intern: "code" };
 var CONFETTI_COLORS = ["#ffd35c", "#ff8a5c", "#5cd08a", "#7fb4ff", "#f08bd0", "#ffffff"];
-var STATE_OK = ["idle", "working", "thinking", "waiting", "blocked", "resting", "quota", "offline", "limited", "failed"];
+var STATE_OK = ["idle", "working", "thinking", "waiting", "blocked", "resting", "quota", "token-limit", "offline", "limited", "failed"];
 function nowMs() {
   return typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
 }
@@ -12484,6 +12552,11 @@ function buildActorViews(engine, layout, view, t, reduced, period, cs, gagMap) {
           flags.foam = true;
           break;
         }
+        case "token-limit":
+          frames = [{ pose: "think", ms: 650 }, { pose: "sos", ms: 650 }];
+          flags.dots = true;
+          animated = !reduced;
+          break;
         case "offline":
           pose = "slump";
           flags.offline = true;
@@ -12617,6 +12690,21 @@ function appForMember(member, a) {
     return "dark";
   return "idle";
 }
+function officeElapsed(timer, now) {
+  if (!timer)
+    return "";
+  const running = timer.status === "running";
+  if (!running && timer.status !== "ended")
+    return "";
+  if (running && (!Number.isFinite(timer.started) || timer.started <= 0 || !Number.isFinite(now)))
+    return "";
+  const ms = running ? now - timer.started : timer.elapsed;
+  if (!Number.isFinite(ms) || ms < 0)
+    return "";
+  const s = Math.floor(ms / 1000);
+  const duration = s >= 3600 ? Math.floor(s / 3600) + "时" + Math.floor(s % 3600 / 60) + "分" : s >= 60 ? Math.floor(s / 60) + "分" + s % 60 + "秒" : s + "秒";
+  return (running ? "已工作 " : "上轮 ") + duration;
+}
 function createScene(React, paint) {
   const h = React.createElement;
   const rectCache = new Map;
@@ -12679,7 +12767,7 @@ function createScene(React, paint) {
         return;
       const c = canvas.current.getContext("2d");
       c.setTransform(2, 0, 0, 2, 0, 0);
-      paint(c, 360, [], 0, 0, null, props.tasks || [], { period, desks, seatIds: layout.seatsTaken, guests: new Set(layout.actors.filter((a) => a.kind === "bench").map((a) => a.benchIndex)) });
+      paint(c, 360, [], 0, 0, null, props.tasks?.length ? ["见上方任务清单"] : [], { period, desks, seatIds: layout.seatsTaken, guests: new Set(layout.actors.filter((a) => a.kind === "bench").map((a) => a.benchIndex)) });
     }, [period, layout, props.tasks]);
     React.useEffect(() => {
       if (!large)
@@ -12790,7 +12878,7 @@ function createScene(React, paint) {
     }
     const bubbles = layoutBubbles(bubbleItems);
     const heads = new Map(visible.map((v) => {
-      const seated = !v.encounter?.move && (v.actor.place === "seat" || v.actor.place === "bench");
+      const seated = !v.encounter?.move && (v.actor.place === "seat" || v.actor.place === "bench" || v.actor.kind === "bench" && v.actor.place === "overflow");
       const spriteScale = paint ? seated ? 1.52 : v.actor.kind === "intern" ? 1.2 : 1.4 : 1;
       return [v.id, { x: v.x, y: floorY(v.y) - v.h * spriteScale + 8 }];
     }));
@@ -13070,7 +13158,7 @@ function createScene(React, paint) {
       const isFixed = v.actor.kind === "fixed";
       const roleDesc = isFixed ? member.role ? String(member.role) : SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : "" : member.benchPriority === 1 ? "PPT 主管" : v.actor.kind === "intern" ? `实习生${v.actor.mentorId ? "，跟随" + (nameOfMember(view, v.actor.mentorId, view.selfId) || "带教者") : ""}` : "临时成员";
       const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? "，任务：" + member.task : ""}，点击查看成员`;
-      const seated = paint && isFixed && v.actor.place === "seat" && !v.encounter?.move;
+      const seated = paint && !v.encounter?.move && (v.actor.place === "seat" || v.actor.kind === "bench" && v.actor.place === "overflow");
       const k = paint ? seated ? 1.52 : v.actor.kind === "intern" ? 1.2 : 1.4 : 1;
       const style = { left: px(x), top: py(y), width: pw(spriteW * k), height: ph(spriteH * k), opacity, zIndex: Math.round(y), pointerEvents: "auto" };
       const children = [];
@@ -13089,6 +13177,7 @@ function createScene(React, paint) {
         "data-member": id,
         "data-state": state,
         "data-pose": v.pose,
+        "data-posture": seated || v.actor.place === "bench" ? "seated" : v.actor.kind === "intern" ? "assistant" : v.actor.place,
         "data-encounter": v.encounter?.role,
         "data-encounter-phase": v.encounter?.phase,
         "aria-label": label,
@@ -13171,7 +13260,9 @@ function createScene(React, paint) {
         tags.push(h("span", { key: "lim", className: "dms-tag dms-tag--limit" }, "限流等待"));
       if (v.flags.gag)
         tags.push(h("span", { key: "gag", className: "dms-tag dms-tag--gag" }, "收起手机"));
-      labelEls.push(h("div", { key: "lab-" + id, className: "dms-actorlabel", "data-actor-label": id, "data-encounter-label": settled ? "visitor" : undefined, style: labelStyle }, progEl, h("button", {
+      const elapsed = officeElapsed(v.member?.workTime, wall);
+      const timeTag = elapsed ? h("span", { title: "依据可核对的会话计时；完成后保留上一轮用时", style: { display: "inline-block", whiteSpace: "nowrap", fontSize: ".78em", color: "#fff2d2", padding: "1px 3px", borderRadius: 3, background: "#24384a" } }, elapsed) : null;
+      labelEls.push(h("div", { key: "lab-" + id, className: "dms-actorlabel", "data-actor-label": id, "data-encounter-label": settled ? "visitor" : undefined, style: labelStyle }, elapsed ? h("span", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 3 } }, progEl, timeTag) : progEl, h("button", {
         type: "button",
         className: "dms-plate",
         "data-state": state,
@@ -13391,7 +13482,7 @@ function createScene(React, paint) {
       "data-version": SCENE_VERSION,
       role: "group",
       "aria-label": stageAria
-    }, layout.queued.length ? h("details", { className: "dms-waitlist" }, h("summary", { className: "dms-waitlist__title" }, "候位成员（" + layout.queued.length + "）"), h("ul", { className: "dms-waitlist__list" }, layout.queued.map((a) => {
+    }, paint && props.tasks?.length ? h("section", { "aria-label": "当前任务清单", style: { boxSizing: "border-box", width: "100%", minWidth: 0, maxWidth: 900, margin: "0 auto 8px", padding: "8px 10px", border: "1px solid #57958a", borderRadius: 8, background: "#223849", color: "#ffefd4" } }, h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingInlineEnd: 30 } }, h("strong", null, "当前任务"), props.openBoard ? h("button", { type: "button", onClick: props.openBoard, style: { color: "inherit", background: "#285753", border: "1px solid #84cab3", borderRadius: 4, padding: "2px 7px" } }, "查看流程") : null), h("ul", { style: { paddingInlineStart: 22, margin: "6px 0 0", display: "grid", gap: 6 } }, props.tasks.map((task, i) => h("li", { key: i, style: { minWidth: 0, lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere", paddingInlineEnd: 4 } }, task)))) : null, layout.queued.length ? h("details", { className: "dms-waitlist" }, h("summary", { className: "dms-waitlist__title" }, "候位成员（" + layout.queued.length + "）"), h("ul", { className: "dms-waitlist__list" }, layout.queued.map((a) => {
       const mentor = a.mentorId && nameOfMember(view, a.mentorId, view.selfId);
       return h("li", { key: a.id }, h("button", { type: "button", className: "dms-waitlist__item", onClick: () => emit("openMember", a.id) }, a.name + " · " + (STATE_LABEL[a.state] || "状态未知") + (mentor ? " · 带教：" + mentor : "")));
     }))) : null, paint ? h("button", { type: "button", title: large ? "还原" : "放大工位", onClick: () => enlarge(!large), style: { position: large ? "fixed" : "absolute", top: 5, right: 5, zIndex: 10, background: "#252940", border: "2px solid #69f3c3", color: "#fff2d2", fontSize: 18, cursor: "pointer" } }, large ? "×" : "⛶") : null, h("div", { className: "dms-scroll" }, h("div", { className: "dms-frame", style: frameStyle }, paint ? h("canvas", { ref: canvas, width: 720, height: 720, "aria-hidden": true, style: { position: "absolute", inset: 0, width: "100%", height: "100%", imageRendering: "pixelated" } }) : layer(sc.bg), h("div", { className: "dms-actors", style: { zIndex: 1 } }, actorEls), paint ? null : layer(sc.fg), h("div", { className: "dms-screens", "aria-hidden": "true" }, monEls), h("div", { className: "dms-fx", "aria-hidden": "true" }, fxEls, exchangePapers), h("div", { className: "dms-labels" }, labelEls, fileEls, hotspots, popover, bubbleEls, liveBubbleEls))));
@@ -14474,7 +14565,7 @@ function MathFlow({sid,sidebar}) {
   async function post(sidebar,path,body){
     const r=await fetch(await sidebar.hostRouteUrl(path),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Room':'1','X-Crew-UI':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)})
     const out=await r.json().catch(()=>null)
-    if(!out||!r.ok||out.error)throw Error(out?.error||'连接异常 '+r.status)
+    if(!out||!r.ok||out.error)throw Object.assign(Error(out?.error||'连接异常 '+r.status),{status:r.status})
     return out
   }
   function receipt(msg,rows){
@@ -14548,6 +14639,7 @@ function MathFlow({sid,sidebar}) {
     }).sort((a,b)=>a.order-b.order||b.last-a.last)
   }
   function snapshot(old,t,c,sid,now){
+    if([t,c].some(result=>result.status==='rejected'&&[401,403].includes(result.reason?.status)))return {sid,t:null,c:null,at:0,err:'群授权未确认'}
     if([t.value,c.value].some(v=>v?.root!=null&&v.root!==sid))return {sid,t:null,c:null,at:0,err:'群标识不匹配'}
     const room=c.value?.root===sid&&Array.isArray(c.value?.chat)?c.value:null
     const valid=Array.isArray(t.value?.members)&&Array.isArray(t.value?.messages)
@@ -14798,30 +14890,41 @@ function MathFlow({sid,sidebar}) {
     }
     const readOnly=!snap.c
     R.useEffect(()=>{
-      let dead=false,timer,retryCrewAt=0,loading=false,again=false,lastLoad=0
+      let dead=false,timer,loading=false,hxLoading=false,again=false,lastLoad=0,misses=0
       function wake(event){
-        if(event===false&&(loading||Date.now()-lastLoad<1500))return
         clearTimeout(timer)
         if(dead||document.hidden)return
-        if(event!==false)retryCrewAt=0
-        if(loading)again=true;else timer=setTimeout(load,100)
+        if(loading){again=true;return}
+        timer=setTimeout(load,event===false?Math.max(80,700-(Date.now()-lastLoad)):80)
+      }
+      function loadHarness(){
+        const gate=hxGate.current,epoch=gate.epoch
+        if(gate.pending||hxLoading)return
+        hxLoading=true
+        post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}).then(
+          out=>hxRead(out,sid),()=>null
+        ).then(data=>{
+          if(dead||hxSid.current!==sid||gate.epoch!==epoch||gate.pending)return
+          setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
+        }).finally(()=>{hxLoading=false})
       }
       async function load(){
         if(dead||document.hidden||loading)return
         loading=true;lastLoad=Date.now()
-        if(!document.hidden&&!busy.current){
-          const gate=hxGate.current,epoch=gate.epoch,h=!gate.pending?post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}):null
-          const [t,c,v]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),Date.now()>=retryCrewAt?crew({action:'view'}):null,h]);if(dead)return
-          if(c.status==='rejected')retryCrewAt=Date.now()+60000
+        if(!busy.current){
+          const [t,c]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),crew({action:'view'})])
+          if(dead)return
+          const next=snapshot({},t,c,sid,Date.now())
+          misses=next.err||!next.c?Math.min(misses+1,4):0
           if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
-          if(h&&hxSid.current===sid&&hxGate.current.epoch===epoch&&!hxGate.current.pending){
-            const data=v.status==='fulfilled'?hxRead(v.value,sid):null
-            setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
-          }
+          // Fetch supplemental status only after the authoritative response. A slow
+          // harness request must never hold back the room's first render.
+          loadHarness()
         }
         loading=false
-        if(!dead&&!document.hidden)timer=setTimeout(load,again?100:g.busy?3000:16000)
+        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy?1500:8000
         again=false
+        if(!dead&&!document.hidden)timer=setTimeout(load,wait)
       }
       document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);window.addEventListener('online',wake)
       wakeRef.current=wake
@@ -15067,7 +15170,7 @@ function MathFlow({sid,sidebar}) {
     if(!snap.t||snap.err||pro?.blind){
       const isolated=pro?.blind&&!snap.err&&snap.c&&page==='流程'
       const hidden=ChatBridge&&!pro?.blind&&!snap.err?h('div',{hidden:true},null,h(ChatBridge,{groupId:sid,snap:{},g,by,rootId:sid,rootName:'主控',onSend:()=>({ok:false,error:'状态待同步'})})):null
-      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?'同步异常，已隐藏旧内容，请刷新':pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
+      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?(snap.err==='群标识不匹配'?'同步异常，群标识已变化，已隐藏旧内容。':'同步异常，正在自动重连…'):pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
     }
     if(page==='设置'){
       const p=snap.c?.plan||{}
@@ -15109,7 +15212,7 @@ function MathFlow({sid,sidebar}) {
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
-          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,live:m.live,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
+          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
       function openTask(id){
         const active=snapRef.current

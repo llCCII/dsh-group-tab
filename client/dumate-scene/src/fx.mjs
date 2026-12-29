@@ -7,7 +7,7 @@ import {
 import { bubbleDuration } from './bubbles.mjs'
 
 export const CHEER_MS = 4200          // 彩蛋：起立欢呼时长，之后关机离场
-export const FAULT_STATES = ['quota', 'offline', 'failed']
+export const FAULT_STATES = ['quota', 'token-limit', 'offline', 'failed']
 
 export function createEngine() {
   return {

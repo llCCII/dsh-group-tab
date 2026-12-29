@@ -27,7 +27,7 @@ export const FILE_CHIP_LABEL = {
 }
 const APP_BY_JOB = { boss: 'code', coder: 'code', paper: 'doc', draw: 'art', search: 'doc', review: 'doc', analyst: 'calc', temp: 'code', intern: 'code' }
 const CONFETTI_COLORS = ['#ffd35c', '#ff8a5c', '#5cd08a', '#7fb4ff', '#f08bd0', '#ffffff']
-const STATE_OK = ['idle', 'working', 'thinking', 'waiting', 'blocked', 'resting', 'quota', 'offline', 'limited', 'failed']
+const STATE_OK = ['idle', 'working', 'thinking', 'waiting', 'blocked', 'resting', 'quota', 'token-limit', 'offline', 'limited', 'failed']
 
 function nowMs() {
   return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
@@ -178,6 +178,7 @@ function buildActorViews(engine, layout, view, t, reduced, period, cs, gagMap) {
           flags.foam = true
           break
         }
+        case 'token-limit': frames = [{pose:'think',ms:650},{pose:'sos',ms:650}]; flags.dots=true; animated=!reduced; break
         case 'offline': pose = 'slump'; flags.offline = true; break
         case 'failed': pose = 'fail'; break
         case 'blocked': pose = 'sos'; flags.sos = true; break
@@ -249,6 +250,17 @@ function appForMember(member, a) {
   return 'idle'
 }
 
+export function officeElapsed(timer,now){
+ if(!timer)return ''
+ const running=timer.status==='running'
+ if(!running&&timer.status!=='ended')return ''
+ if(running&&(!Number.isFinite(timer.started)||timer.started<=0||!Number.isFinite(now)))return ''
+ const ms=running?now-timer.started:timer.elapsed
+ if(!Number.isFinite(ms)||ms<0)return ''
+ const s=Math.floor(ms/1000)
+ const duration=s>=3600?Math.floor(s/3600)+'时'+Math.floor(s%3600/60)+'分':s>=60?Math.floor(s/60)+'分'+s%60+'秒':s+'秒'
+ return (running?'已工作 ':'上轮 ') + duration
+}
 export function createScene(React,paint) {
   const h = React.createElement
   const rectCache = new Map()
@@ -309,7 +321,7 @@ export function createScene(React,paint) {
       if(!paint||!canvas.current)return
       const c=canvas.current.getContext('2d')
       c.setTransform(2,0,0,2,0,0)
-      paint(c,360,[],0,0,null,props.tasks||[],{period,desks,seatIds:layout.seatsTaken,guests:new Set(layout.actors.filter(a=>a.kind==='bench').map(a=>a.benchIndex))})
+      paint(c,360,[],0,0,null,props.tasks?.length?['见上方任务清单']:[],{period,desks,seatIds:layout.seatsTaken,guests:new Set(layout.actors.filter(a=>a.kind==='bench').map(a=>a.benchIndex))})
     },[period,layout,props.tasks])
     React.useEffect(()=>{
       if(!large)return
@@ -407,7 +419,7 @@ export function createScene(React,paint) {
     }
     const bubbles = layoutBubbles(bubbleItems)
     const heads = new Map(visible.map(v=>{
-      const seated = !v.encounter?.move && (v.actor.place==='seat'||v.actor.place==='bench')
+      const seated = !v.encounter?.move && (v.actor.place==='seat'||v.actor.place==='bench'||(v.actor.kind==='bench'&&v.actor.place==='overflow'))
       const spriteScale = paint ? (seated?1.52:v.actor.kind==='intern'?1.2:1.4) : 1
       return [v.id,{x:v.x,y:floorY(v.y)-v.h*spriteScale+8}]
     }))
@@ -656,7 +668,7 @@ export function createScene(React,paint) {
         ? (member.role ? String(member.role) : (SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : ''))
         : member.benchPriority === 1 ? 'PPT 主管' : v.actor.kind === 'intern' ? `实习生${v.actor.mentorId ? '，跟随' + (nameOfMember(view, v.actor.mentorId, view.selfId) || '带教者') : ''}` : '临时成员'
       const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? '，任务：' + member.task : ''}，点击查看成员`
-      const seated=paint&&isFixed&&v.actor.place==='seat'&&!v.encounter?.move
+      const seated=paint&&!v.encounter?.move&&(v.actor.place==='seat'||(v.actor.kind==='bench'&&v.actor.place==='overflow'))
       const k=paint?(seated?1.52:v.actor.kind==='intern'?1.2:1.4):1
       const style = { left: px(x), top: py(y), width: pw(spriteW*k), height: ph(spriteH*k), opacity, zIndex: Math.round(y),pointerEvents:'auto' }
       const children = []
@@ -667,6 +679,7 @@ export function createScene(React,paint) {
       return h('button', {
         key: 'actor-' + id, type: 'button', className: cls, style,
         'data-member': id, 'data-state': state, 'data-pose': v.pose,
+        'data-posture': seated||v.actor.place==='bench'?'seated':v.actor.kind==='intern'?'assistant':v.actor.place,
         'data-encounter':v.encounter?.role,'data-encounter-phase':v.encounter?.phase,
         'aria-label': label, title: label,
         onClick: () => emit('openMember', member.id),
@@ -731,8 +744,10 @@ export function createScene(React,paint) {
       }
       if (state === 'limited') tags.push(h('span', { key: 'lim', className: 'dms-tag dms-tag--limit' }, '限流等待'))
       if (v.flags.gag) tags.push(h('span', { key: 'gag', className: 'dms-tag dms-tag--gag' }, '收起手机'))
+      const elapsed=officeElapsed(v.member?.workTime,wall)
+      const timeTag=elapsed?h('span',{title:'依据可核对的会话计时；完成后保留上一轮用时',style:{display:'inline-block',whiteSpace:'nowrap',fontSize:'.78em',color:'#fff2d2',padding:'1px 3px',borderRadius:3,background:'#24384a'}},elapsed):null
       labelEls.push(h('div', { key: 'lab-' + id, className: 'dms-actorlabel', 'data-actor-label':id, 'data-encounter-label':settled?'visitor':undefined, style: labelStyle },
-        progEl,
+        elapsed?h('span',{style:{display:'flex',alignItems:'center',justifyContent:'center',gap:3}},progEl,timeTag):progEl,
         h('button', {
           type: 'button', className: 'dms-plate', 'data-state': state,title:name,
           'aria-label': `${name}，${STATE_LABEL[state] || state}，点击查看成员`,
@@ -939,6 +954,9 @@ export function createScene(React,paint) {
       'data-version': SCENE_VERSION,
       role: 'group', 'aria-label': stageAria,
     },
+      paint&&props.tasks?.length?h('section',{'aria-label':'当前任务清单',style:{boxSizing:'border-box',width:'100%',minWidth:0,maxWidth:900,margin:'0 auto 8px',padding:'8px 10px',border:'1px solid #57958a',borderRadius:8,background:'#223849',color:'#ffefd4'}},
+        h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,paddingInlineEnd:30}},h('strong',null,'当前任务'),props.openBoard?h('button',{type:'button',onClick:props.openBoard,style:{color:'inherit',background:'#285753',border:'1px solid #84cab3',borderRadius:4,padding:'2px 7px'}},'查看流程'):null),
+        h('ul',{style:{paddingInlineStart:22,margin:'6px 0 0',display:'grid',gap:6}},props.tasks.map((task,i)=>h('li',{key:i,style:{minWidth:0,lineHeight:1.55,whiteSpace:'pre-wrap',overflowWrap:'anywhere',paddingInlineEnd:4}},task)))):null,
       layout.queued.length ? h('details', { className: 'dms-waitlist' },
         h('summary', { className: 'dms-waitlist__title' }, '候位成员（' + layout.queued.length + '）'),
         h('ul', { className: 'dms-waitlist__list' }, layout.queued.map((a) => {

@@ -422,9 +422,30 @@ function activityCards(rows,taskRows,authors){
   return {cards,highlights}
 }
 
+export const TEA_IDLE_MS=120000
+export function teaState(state,member,at,now,open){
+  if(member.live||open||!['idle','resting'].includes(state))return state==='resting'?'idle':state
+  return Number.isSafeInteger(at)&&at>=0&&now-at>=TEA_IDLE_MS?'resting':'idle'
+}
+export function placeOfficeMembers(members){
+  const claimed=new Set(), extras=[]
+  const result=members.map((m,i)=>{
+    if(m.mentorId)return {...m,seat:null}
+    if(Number.isInteger(m.seat)&&m.seat>=0&&m.seat<=6&&!claimed.has(m.seat)){claimed.add(m.seat);return m}
+    extras.push(i);return {...m,seat:null}
+  })
+  let seat=1
+  for(const i of extras){
+    while(seat<=6&&claimed.has(seat))seat++
+    if(seat>6)break
+    claimed.add(seat)
+    result[i]={...result[i],seat:seat++,seatPromoted:true}
+  }
+  return result
+}
 export function projector(root,core){
   let bridge=createWG1(root),events=[],rev=-1,paused,targets=new Map(),tasks=new Map(),members=new Map(),last
-  const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root)
+  const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root),revivals=new Map()
   const readKey='wg1:read:'+root
   let read=[]
   try{read=list(JSON.parse(sessionStorage.getItem(readKey)))}catch{}
@@ -455,7 +476,7 @@ export function projector(root,core){
         if(!old||old.name!==p.name||old.mentorId!==p.mentorId||old.seat!==p.seat)
           add(old?'member.updated':'member.joined',a,{memberId:a,name:p.name,seat:p.seat,mentorId:p.mentorId},null,at,replay)
         if(old?.fault?.state!==p.fault?.state){
-          if(old?.fault)add('fault.recovered',a,{memberId:a})
+          if(old?.fault)add('fault.recovered',a,{memberId:a,kind:old.fault.state,evidenced:true})
           if(p.fault)add('fault.'+({offline:'network',limited:'rate_limited'}[p.fault.state]||p.fault.state),a,{memberId:a,reason:p.reason})
         }
         members.set(a,p)
@@ -499,14 +520,35 @@ export function projector(root,core){
       const name=firstTitle(activity.get(m.sid)?.name,m.name,'成员')
       return {name,role:firstTitle(memberRoles.get(m.sid),m.role,m.duty,core.SEAT_ROLES?.includes(name)?name:'')}
     }
+    const openOwners=new Set(),completed=new Map()
+    for(const t of taskRows.values()){
+      if(!finished.has(t.state)){openOwners.add(t.ownerId);continue}
+      if(!['已验收','已交付','completed','delivered'].includes(t.state))continue
+      const stamp=time(t.updatedAt)
+      if(stamp!=null)completed.set(t.ownerId,Math.max(stamp,completed.get(t.ownerId)??0))
+    }
     const people=next.members.map(person=>{
       const m=activity.get(person.id)
       if(!m)return person
       const visual=m.employeeId===EMPLOYEE_LEAD_PPT?{...person,benchPriority:1}:person
-      if(s.readOnly||s.paused||m.wgFault)return visual
+      if(s.readOnly||s.paused)return visual
+      const reviveAt=time(m.wgReviveAt)
+      const known=revivals.get(m.sid)
+      if(reviveAt!=null){
+        revivals.set(m.sid,Math.max(reviveAt,known??-1))
+        if(last&&known!==reviveAt&&reviveAt>(known??-1)&&!s.replay&&m.live&&reviveAt<=now&&now-reviveAt<10000)
+          fx.push({type:'revive',id:'revive:'+m.sid+':'+reviveAt,refId:m.sid,from:m.sid,to:m.sid,at:reviveAt})
+      }
+      if(m.wgFault)return m.wgFault.state==='token-limit'?{...visual,state:'token-limit',progress:null,reason:'已达 Token 上限'}:visual
       // An open ticket survives turn/end. Only explicit runtime evidence overrides it.
       const stopped=m.live===false&&['working','thinking'].includes(person.state)
-      const state=m.state==='卡住'?'blocked':stopped?'idle':m.live&&['idle','resting'].includes(person.state)?'working':person.state
+      const prior=m.state==='卡住'?'blocked':stopped?'idle':m.live&&['idle','resting'].includes(person.state)?'working':person.state
+      // A started or unsuccessful turn supersedes historical ticket completions.
+      const ticketAt=m.wgCompletedAt===null?-1:completed.get(m.sid)??-1
+      const stamp=Math.max(time(m.wgCompletedAt)??-1,ticketAt)
+      const open=openOwners.has(m.sid)
+      const state=teaState(prior,m,stamp,now,open)
+      const teaAt=!m.live&&!open&&state==='idle'&&stamp>=0?stamp+TEA_IDLE_MS:null
       const progress=stopped?null:state==='working'&&Number.isFinite(m.progress)&&m.progress>=0&&m.progress<=1?m.progress:person.progress
       const latest=s.replay?null:rows.findLast(c=>!c.replay&&visible.has(c.id)&&(!replyKey(c)||visibleReply(c))&&(
         c.kind==='user'&&receives(c,m.sid)||c.kind==='chat'&&c.sid===m.sid))
@@ -516,7 +558,7 @@ export function projector(root,core){
         const until=latest.at+(typing?90000:8500)
         if(now<until)signal={id:latest.id,until,typing:!!typing,text:own?latest.text.slice(0,16):typing?'正在回复':'收到消息'}
       }
-      return {...visual,state,progress,signal,reason:state==='blocked'?m.reason||person.reason:person.reason}
+      return {...visual,state,progress,signal,teaAt,workTime:s.blind?null:m.workTime,reason:state==='blocked'?m.reason||person.reason:person.reason}
     })
     const live=new Set(fresh.filter(e=>!e.replay).map(e=>e.payload.messageId||e.actorId))
     const effects=next.effects.filter(e=>live.has(e.refId)&&e.at>=now-6000&&!last?.effects.some(x=>x.id===e.id)&&
@@ -584,11 +626,18 @@ export function createRoom(R,core,scene,paint){
       setView(session(snapshot))
       return ()=>{live.current=null}
     },[session,snapshot])
+    R.useEffect(()=>{
+      if(page!=='工位'||!view||snapshot.blind||snapshot.err||snapshot.paused||snapshot.readOnly)return
+      const next=Math.min(...view.members.map(m=>m.teaAt??Infinity))
+      if(!Number.isFinite(next))return
+      const timer=setTimeout(()=>{if(live.current===snapshot)setView(session(snapshot))},Math.max(0,next-Date.now()))
+      return ()=>clearTimeout(timer)
+    },[page,view,session,snapshot])
     if(!view||snapshot.blind||snapshot.err||view.selfId!=='user:'+snapshot.root)return null
     const office=page==='工位'
     const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
     const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
-    const sceneView=office?{...view,members:view.members.map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
+    const sceneView=office?{...view,members:placeOfficeMembers(view.members).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
     return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
       ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }

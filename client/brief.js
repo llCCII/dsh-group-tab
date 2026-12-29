@@ -7,6 +7,15 @@ export function taskSummary(value){
  const action=text.split(/[。；\n]/)[0].trim()
  return action.length<=24&&!noise.test(action)?action:''
 }
+export function officeTaskTitle(value){
+ const visible=clean(value).replace(/^(?:当前任务|正在|任务|本轮)[:： ]*/,'')
+ const variants=(visible.match(/(?:旧版|新版)[A-Za-z0-9]+[：:]/g)||[]).length>=2
+ const title=variants?visible:visible.split(/[。；\n]/)[0]
+ const lines=title.replace(/[ \t]+(?:旧版|新版)(?=[A-Za-z0-9])/g,m=>'\n'+m.trim()).replace(/\n{3,}/g,'\n\n').trim()
+ if(!lines||noise.test(lines)||/^\d+[.、）]|^\s*[-*] |\n\s*\d+[.、]/.test(lines))return ''
+ const chars=[...lines]
+ return chars.length>180?chars.slice(0,179).join('')+'…':lines
+}
 export function workBrief(m,t){
  const raw=clean(m?.text), title=taskSummary(t?.title)
  if(m?.kind==='claim')return '开始处理'+(taskSummary(raw)||title||'任务')

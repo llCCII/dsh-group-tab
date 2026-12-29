@@ -630,7 +630,7 @@ function onFaultRecovered(state, ev, p, t) {
   if ('kind' in p && p.kind != null) {
     const kind = normalizeFaultKind(p.kind);
     // 明确余额不足只能由 takeover.succeeded 清除。
-    if (kind && kind !== 'quota' && m.faults.delete(kind)) touched = true;
+    if (kind && (kind !== 'quota' || p.evidenced === true) && m.faults.delete(kind)) touched = true;
   } else {
     for (const kind of ['offline', 'limited', 'failed']) {
       if (m.faults.delete(kind)) touched = true;

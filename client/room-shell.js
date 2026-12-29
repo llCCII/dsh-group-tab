@@ -355,7 +355,7 @@ function pcDeep(color) {
   async function post(sidebar,path,body){
     const r=await fetch(await sidebar.hostRouteUrl(path),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Room':'1','X-Crew-UI':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)})
     const out=await r.json().catch(()=>null)
-    if(!out||!r.ok||out.error)throw Error(out?.error||'连接异常 '+r.status)
+    if(!out||!r.ok||out.error)throw Object.assign(Error(out?.error||'连接异常 '+r.status),{status:r.status})
     return out
   }
   function receipt(msg,rows){
@@ -429,6 +429,7 @@ function pcDeep(color) {
     }).sort((a,b)=>a.order-b.order||b.last-a.last)
   }
   function snapshot(old,t,c,sid,now){
+    if([t,c].some(result=>result.status==='rejected'&&[401,403].includes(result.reason?.status)))return {sid,t:null,c:null,at:0,err:'群授权未确认'}
     if([t.value,c.value].some(v=>v?.root!=null&&v.root!==sid))return {sid,t:null,c:null,at:0,err:'群标识不匹配'}
     const room=c.value?.root===sid&&Array.isArray(c.value?.chat)?c.value:null
     const valid=Array.isArray(t.value?.members)&&Array.isArray(t.value?.messages)
@@ -679,30 +680,41 @@ function pcDeep(color) {
     }
     const readOnly=!snap.c
     R.useEffect(()=>{
-      let dead=false,timer,retryCrewAt=0,loading=false,again=false,lastLoad=0
+      let dead=false,timer,loading=false,hxLoading=false,again=false,lastLoad=0,misses=0
       function wake(event){
-        if(event===false&&(loading||Date.now()-lastLoad<1500))return
         clearTimeout(timer)
         if(dead||document.hidden)return
-        if(event!==false)retryCrewAt=0
-        if(loading)again=true;else timer=setTimeout(load,100)
+        if(loading){again=true;return}
+        timer=setTimeout(load,event===false?Math.max(80,700-(Date.now()-lastLoad)):80)
+      }
+      function loadHarness(){
+        const gate=hxGate.current,epoch=gate.epoch
+        if(gate.pending||hxLoading)return
+        hxLoading=true
+        post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}).then(
+          out=>hxRead(out,sid),()=>null
+        ).then(data=>{
+          if(dead||hxSid.current!==sid||gate.epoch!==epoch||gate.pending)return
+          setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
+        }).finally(()=>{hxLoading=false})
       }
       async function load(){
         if(dead||document.hidden||loading)return
         loading=true;lastLoad=Date.now()
-        if(!document.hidden&&!busy.current){
-          const gate=hxGate.current,epoch=gate.epoch,h=!gate.pending?post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'view',offset:hxOffset}):null
-          const [t,c,v]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),Date.now()>=retryCrewAt?crew({action:'view'}):null,h]);if(dead)return
-          if(c.status==='rejected')retryCrewAt=Date.now()+60000
+        if(!busy.current){
+          const [t,c]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),crew({action:'view'})])
+          if(dead)return
+          const next=snapshot({},t,c,sid,Date.now())
+          misses=next.err||!next.c?Math.min(misses+1,4):0
           if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
-          if(h&&hxSid.current===sid&&hxGate.current.epoch===epoch&&!hxGate.current.pending){
-            const data=v.status==='fulfilled'?hxRead(v.value,sid):null
-            setHxState(old=>data?{sid,data,error:''}:old?.sid===sid?{...old,error:'外部派遣状态同步失败'}:{sid,data:null,error:'外部派遣状态同步失败'})
-          }
+          // Fetch supplemental status only after the authoritative response. A slow
+          // harness request must never hold back the room's first render.
+          loadHarness()
         }
         loading=false
-        if(!dead&&!document.hidden)timer=setTimeout(load,again?100:g.busy?3000:16000)
+        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy?1500:8000
         again=false
+        if(!dead&&!document.hidden)timer=setTimeout(load,wait)
       }
       document.addEventListener('visibilitychange',wake);window.addEventListener('focus',wake);window.addEventListener('online',wake)
       wakeRef.current=wake
@@ -948,7 +960,7 @@ function pcDeep(color) {
     if(!snap.t||snap.err||pro?.blind){
       const isolated=pro?.blind&&!snap.err&&snap.c&&page==='流程'
       const hidden=ChatBridge&&!pro?.blind&&!snap.err?h('div',{hidden:true},null,h(ChatBridge,{groupId:sid,snap:{},g,by,rootId:sid,rootName:'主控',onSend:()=>({ok:false,error:'状态待同步'})})):null
-      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?'同步异常，已隐藏旧内容，请刷新':pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
+      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?(snap.err==='群标识不匹配'?'同步异常，群标识已变化，已隐藏旧内容。':'同步异常，正在自动重连…'):pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
     }
     if(page==='设置'){
       const p=snap.c?.plan||{}
@@ -990,7 +1002,7 @@ function pcDeep(color) {
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
-          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,live:m.live,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
+          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
       function openTask(id){
         const active=snapRef.current

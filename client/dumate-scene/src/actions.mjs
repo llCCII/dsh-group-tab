@@ -60,7 +60,7 @@ export const YAWN_FRAME = { pose: 'yawn', ms: 900 }
 // 状态中文短标签（法兰/名牌/无障碍）
 export const STATE_LABEL = {
   idle: '空闲', working: '工作中', thinking: '思考中', waiting: '等待', blocked: '阻塞',
-  resting: '休息', quota: '余额不足', offline: '断网', limited: '限流等待', failed: '失败',
+  resting: '休息', quota: '额度用尽', 'token-limit':'已达 Token 上限', offline: '断网', limited: '限流等待', failed: '失败',
 }
 export const FILE_STATE_LABEL = {
   submitted: '待收件', received: '已收件', reviewing: '审核中', returned: '已退回',
@@ -90,7 +90,7 @@ export function frameAt(frames, timeMs) {
 
 // 岗位键：按 seat 或身份推断
 export function jobOf(actor) {
-  if (actor.kind === 'fixed') return ['boss', 'coder', 'paper', 'draw', 'search', 'review', 'analyst'][actor.seat]
+  if (actor.kind === 'fixed') return actor.member?.seatPromoted?'temp':['boss', 'coder', 'paper', 'draw', 'search', 'review', 'analyst'][actor.seat]
   if (actor.kind === 'bench') return 'temp'
   if (actor.kind === 'intern') return 'intern'
   return 'temp'

@@ -4,7 +4,7 @@ import { bubbleDuration } from './bubbles.mjs'
 
 const obstacles = [...WALLS, ...obstacleBoxes()].map(r=>r.x1===undefined?{x1:r.x,y1:r.y,x2:r.x+r.w,y2:r.y+r.h}:r)
 const inBox=(b,x,y,m)=>x>b.x1-m&&x<b.x2+m&&y>b.y1-m&&y<b.y2+m
-const badState = new Set(['quota','offline','limited','failed','blocked'])
+const badState = new Set(['quota','token-limit','offline','limited','failed','blocked'])
 const STEP = 8, W = 90, H = 58
 const key = (x,y) => x + W*y
 const cell = (x,y) => y >= 0 && y < H && x >= 0 && x < W

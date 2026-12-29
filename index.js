@@ -378,7 +378,7 @@ export async function thread(ctx,id,record){
     if(item.id!==id&&busy&&item.description&&assigned)messages.push({kind:'assignment',id:'assign:'+item.id,sid:item.id,at:assigned,text:'负责：'+item.description})
     const duty=duties.get(item.id)||duties.get(item.name)||duties.get(item.label)||item.description?.slice?.(0,60)||item.label
     const info=signals(events)
-    if(!project?.blind)info.wgFault=lastFault(item.id,events)
+    if(!project?.blind)Object.assign(info,wgOfficeLifecycle(item.id,events))
     if(!info.plan&&assignedPlans.has(item.id)&&events.filter(e=>e.type==='user/message'&&e.data?.source?.kind==='user').length<=1){
       info.plan=assignedPlans.get(item.id)
       info.planSource='assignment'
@@ -394,15 +394,57 @@ export async function thread(ctx,id,record){
   chinese(members,recent)
   return {root:id,members,links:links.sort((a,b)=>a.at-b.at).slice(-40),messages:recent,history,professional:project,files:recentArtifacts(files),room:roomView(ctx,id,members,project)}
 }
-// Only normalized signals leave the host. A timeout alone does not prove disconnection.
-export function lastFault(sid,events){
-  const end=events.findLast(e=>e.type==='turn/end'&&(e.sessionId==null||e.sessionId===sid))
-  const reason=end?.data?.reason,error=reason?.error
+// Project only DSH's typed Turn facts; do not inspect raw provider messages.
+function officeFault(reason){
+  const error=reason?.error,code=typeof error?.code==='string'?error.code.toUpperCase():''
+  if(reason?.kind==='max-tokens'||['CONTEXT_WINDOW_EXCEEDED','CONTEXT_LENGTH_EXCEEDED'].includes(code))return 'token-limit'
   if(reason?.kind!=='error'&&!error)return null
-  const state=error?.status===429?'limited':
-    ['insufficient_balance','balance_exhausted'].includes(error?.code)?'quota':
-    ['ENETDOWN','ENETUNREACH','ERR_INTERNET_DISCONNECTED'].includes(error?.code)?'offline':'failed'
-  return {state,at:Number.isSafeInteger(end.time)?end.time:null}
+  if(['QUOTA','ACCOUNT_QUOTA','INSUFFICIENT_BALANCE','BALANCE_EXHAUSTED'].includes(code))return 'quota'
+  if(error?.status===429)return 'limited'
+  if(['ENETDOWN','ENETUNREACH','ERR_INTERNET_DISCONNECTED'].includes(code))return 'offline'
+  return 'failed'
+}
+const officeTime=e=>Number.isSafeInteger(e?.time)&&e.time>0?e.time:null
+const officeOwn=(sid,e)=>e?.sessionId==null||e.sessionId===sid
+export function lastFault(sid,events){
+  const end=events.findLast(e=>e.type==='turn/end'&&officeOwn(sid,e))
+  const state=officeFault(end?.data?.reason)
+  return state?{state,at:officeTime(end)}:null
+}
+const officeRoute=x=>typeof x?.provider==='string'&&typeof x?.model==='string'?(x.provider+'\\0'+x.model):null
+export function wgOfficeLifecycle(sid,events){
+  // No turn evidence: omit the timestamp on the wire. Explicit null invalidates old tickets.
+  let completedAt,reviveAt=null,fault=null,used=null,faultRoute=null,selection=null,startAt=null
+  for(const e of events){
+    if(!officeOwn(sid,e))continue
+    const at=officeTime(e)
+    if(e.type==='turn/start'){
+      startAt=at
+      reviveAt=null
+      completedAt=null
+    }else if(e.type==='turn/end'){
+      const reason=e.data?.reason,state=officeFault(reason)
+      completedAt=reason?.kind==='completed'?at:null
+      fault=state?{state,at}:null
+      faultRoute=state==='quota'?used:null
+      selection=null
+      startAt=null
+      if(state)reviveAt=null
+    }else if(e.type==='model/selection'&&faultRoute){
+      const route=officeRoute(e.data)
+      selection=route&&route!==faultRoute&&at!=null&&fault.at!=null&&at>=fault.at?{route,at}:null
+    }else if(e.type==='request/header'){
+      const route=officeRoute(e.data?.header?.config)
+      used=route
+      if(selection&&startAt!=null&&startAt>=selection.at&&at!=null&&at>=startAt&&route===selection.route){
+        reviveAt=at
+        fault=null
+        faultRoute=null
+        selection=null
+      }
+    }
+  }
+  return {wgFault:fault,wgCompletedAt:completedAt,wgReviveAt:reviveAt}
 }
 const teamPath=(root,id)=>resolve(root,'teams',createHash('sha256').update(id).digest('hex'))
 const failTeam=code=>{throw Object.assign(new Error(code),{code})}
