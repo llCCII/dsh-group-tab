@@ -384,9 +384,16 @@ function pcDeep(color) {
       blind?(!available?h('p',null,'盲审隔离中，专业扩展不可用。'):null):active&&available?h('details',null,h('summary',null,'查看工作群任务'),h(UniversalFlow,{sid,crew,team,plan,name})):h(UniversalFlow,{sid,crew,team,plan,name,applyTemplate}))
   }
   /* flow:teaching */
+  function roomUrl(sidebar,path){
+    if(typeof sidebar?.hostRouteUrl==='function')return sidebar.hostRouteUrl(path)
+    const loc=window.location
+    if(loc?.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(loc.hostname)&&/^(workgroup-room3|group-tab)\/api\/[a-z-]+$/i.test(path))return loc.origin+'/'+path
+    throw Object.assign(Error('侧栏缺少路由接口，请使用本机 Web 页面或一起升级 DSH 和侧栏'),{routeUnavailable:true})
+  }
   async function post(sidebar,path,body){
-    const r=await fetch(await sidebar.hostRouteUrl(path),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Room':'1','X-Crew-UI':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)})
+    const r=await fetch(await roomUrl(sidebar,path),{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json','X-Room':'1','X-Crew-UI':'1'},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)})
     const out=await r.json().catch(()=>null)
+    if(path==='workgroup-room3/api/crew'&&r.status===409&&out?.externalCrew===true)return post(sidebar,'group-tab/api/crew',body)
     if(!out||!r.ok||out.error)throw Object.assign(Error(out?.error||'连接异常 '+r.status),{status:r.status})
     return out
   }
@@ -465,6 +472,7 @@ function pcDeep(color) {
     }).sort((a,b)=>a.order-b.order||b.last-a.last)
   }
   function snapshot(old,t,c,sid,now){
+    if(t.reason?.routeUnavailable)return {sid,t:null,c:null,at:0,err:t.reason.message}
     if([t,c].some(result=>result.status==='rejected'&&[401,403].includes(result.reason?.status)))return {sid,t:null,c:null,at:0,err:'群授权未确认'}
     if([t.value,c.value].some(v=>v?.root!=null&&v.root!==sid))return {sid,t:null,c:null,at:0,err:'群标识不匹配'}
     const room=c.value?.root===sid&&Array.isArray(c.value?.chat)?c.value:null
@@ -703,7 +711,7 @@ function pcDeep(color) {
     const [hxOffset,hxPage]=R.useState(0)
     const wakeRef=R.useRef(null)
     R.useEffect(()=>{wakeRef.current?.(false)},[g.lastEvent,g.ids.length])
-    const crew=extra=>post(sidebar,'group-tab/api/crew',{sid,...extra})
+    const crew=extra=>post(sidebar,'workgroup-room3/api/crew',{sid,...extra})
     const hx=hxState?.sid===sid?hxState:null,hmembers=hx?.data?.members||[],htasks=hx?.data?.tasks||[]
     function hxRead(out,s){
       if(!out||typeof out!=='object'||!['native','mixed','external','selected'].includes(out.scope)||!Array.isArray(out.members)||!Array.isArray(out.tasks))return null
@@ -768,6 +776,7 @@ function pcDeep(color) {
           })
           // Fetch supplemental status only after the authoritative response. A slow
           // harness request must never hold back the room's first render.
+          if(t.reason?.routeUnavailable){loading=false;return}
           loadHarness()
         }
         loading=false
@@ -1026,7 +1035,7 @@ function pcDeep(color) {
     if(!snap.t||snap.err||pro?.blind){
       const isolated=pro?.blind&&!snap.err&&snap.c&&page==='流程'
       const hidden=ChatBridge&&!pro?.blind&&!snap.err?h('div',{hidden:true},null,h(ChatBridge,{groupId:sid,snap:{},g,by,rootId:sid,rootName:'主控',onSend:()=>({ok:false,error:'状态待同步'})})):null
-      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?(snap.err==='群标识不匹配'?'同步异常，群标识已变化，已隐藏旧内容。':'同步异常，正在自动重连…'):pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
+      return h(R.Fragment,null,groupHead,nav,null,null,isolated?h(ProjectFlow,{key:sid,sid,sidebar,plan:snap.c.plan,kind:pro.kind,blind:true,crew:snap.c,team,name}):h('div',{role:'status',style:sheet},snap.err?(snap.err==='群标识不匹配'?'同步异常，群标识已变化，已隐藏旧内容。':'同步异常，'+snap.err):pro?.blind?'盲审隔离中，请从流程页查看可用操作。':'正在同步群状态…'),hidden)
     }
     if(page==='设置'){
       const p=snap.c?.plan||{}

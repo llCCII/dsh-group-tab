@@ -803,6 +803,7 @@ export function teamTool(ctx){
     output:{schema:{type:'object',properties:{ok:{type:'boolean'},note:{type:'string'}},required:['ok','note'],additionalProperties:false},render:(_,v)=>[{type:'text',text:v.note}]},
     async execute(args,exec){try{const v=await run(args,exec);return {ok:v.ok===true,note:JSON.stringify(v)}}catch(e){return {ok:false,note:e.code||'工作群操作未确认，请先查状态'}}}}
 }
+import {installCrew} from './lib/crew/crew-host.mjs'
 export function apply(ctx,config={}){
   if(typeof ctx.provide==='function')ctx.provide('workgroupMethodCleanup',Object.freeze({
     revoke(lead,ticket,childSid){
@@ -817,6 +818,14 @@ export function apply(ctx,config={}){
     }
   }))
   const tools=ctx.get('tools')
+  const external=!!(ctx.get('workgroupCrewEvidence')||tools?.get?.('crew_task'))
+  const storage=roomStoreRoot()
+  let crew
+  if(!external&&storage&&ctx.on&&tools?.register){
+    const profile=createHash('sha256').update(process.env.DSH_PROFILE_DIR||process.env.DSH_PROFILE||'default').digest('hex')
+    crew=installCrew(ctx,join(storage.root,'crew',profile))
+    ctx.provide?.('workgroupCrewEvidence',Object.freeze(Object.fromEntries(['unclaimed','verifiedTicket','verifiedDelivery','verifiedAcceptance'].map(k=>[k,crew[k]]))))
+  }
   if(tools?.register)ctx.effect(()=>tools.register(teamTool(ctx)))
   const prompt=ctx.get('systemPrompt')
   if(prompt?.section)ctx.effect(()=>prompt.section({name:'room-external',order:66,interpolate:false,text:({session}={})=>{
@@ -842,6 +851,16 @@ export function apply(ctx,config={}){
         site!==undefined&&site!=='same-origin'?'跨站请求':
         h.origin!==undefined&&![desktop,'http://'+h.host].includes(h.origin)?'来源':''
       if(issue){res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({issue}));return}
+      if(req.url.split('?')[0].endsWith('/crew')){
+        const reply=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
+        if(!h.origin||h['x-crew-ui']!=='1')return reply(403,{error:'请从工作群页面操作'})
+        if(external)return reply(409,{externalCrew:true})
+        if(!crew)return reply(503,{error:'请检查 DSH_HOME 和宿主工具服务'})
+        try{
+          let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>8192)return reply(413,{error:'请求过长'})}
+          return reply(200,await crew.control(JSON.parse(body)))
+        }catch(e){return reply(e.status||400,{error:e.status?e.message:'请刷新并核对会话'})}
+      }
       if(req.url.split('?')[0].endsWith('/harness')){
         try{
           let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>8192)throw Error()}

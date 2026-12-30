@@ -1,0 +1,32 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createServer} from 'node:http'
+import {mkdtempSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {apply} from '../index.js'
+
+for(const external of [false,true])test('isolated profile: '+(external?'existing backend':'bundled backend'),async t=>{
+  const home=mkdtempSync(join(tmpdir(),'wg45-'))
+  process.env.DSH_HOME=home;process.env.DSH_WORKGROUP_STORE=home
+  const sid='session-test0001',root={id:sid,session:{id:sid,header:{cwd:home},snapshotEvents:()=>[]},model:{current:()=>({provider:'test',model:'model'})}}
+  const tools=new Map(),services={agents:new Map([[sid,root]]),tools:{get:k=>tools.get(k),register:v=>{assert.ok(!tools.has(v.name));tools.set(v.name,v)}}}
+  if(external)tools.set('crew_task',{existing:true})
+  let handler
+  services.webServer={register:r=>{handler=r.handler}}
+  const ctx={get:k=>services[k],provide:(k,v)=>services[k]=v,on(){},effect:f=>{const off=f();if(typeof off==='function')t.after(off)},subagents:{rootOf:a=>a,listDescendants:()=>[]}}
+  apply(ctx)
+  const server=createServer(handler);await new Promise(done=>server.listen(0,'127.0.0.1',done));t.after(()=>server.close())
+  const origin='http://127.0.0.1:'+server.address().port
+  const post=(path,extra={},from=origin)=>fetch(origin+'/workgroup-room3/api/'+path,{method:'POST',headers:{Origin:from,'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json'},body:JSON.stringify({sid,action:'view',...extra})})
+  assert.equal((await post('crew',{},'https://example.org')).status,403)
+  const res=await post('crew'),room=await res.json()
+  if(external){assert.equal(res.status,409);assert.equal(room.externalCrew,true);assert.ok(tools.get('crew_task').existing);return}
+  assert.equal(res.status,200,JSON.stringify(room));assert.equal(room.root,sid);assert.ok(Array.isArray(room.chat))
+  assert.ok(Array.isArray((await (await post('thread')).json()).members))
+  assert.equal((await post('crew',{sid:'other'})).status,404)
+  assert.equal((await post('crew',{action:'pause',rev:-1})).status,409)
+  const task=await tools.get('crew_task').execute({action:'start',text:'检查独立工作群安装',criteria:'通过回归测试'},{agent:root})
+  assert.equal(task.ok,true,task.note)
+  assert.equal((await (await post('crew')).json()).tasks.length,1)
+})

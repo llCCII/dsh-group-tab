@@ -36,7 +36,7 @@ function MathFlow({sid,sidebar}) {
     return {scope:key, data:null, error:'', busy:false, notice:null, ...blankInputs()};
   }
   function endpoint(action) {
-    return sidebar.hostRouteUrl('group-tab/api/' + action);
+    return roomUrl(sidebar,'group-tab/api/' + action);
   }
 
   const [state, setState] = R.useState(() => fresh(scope));

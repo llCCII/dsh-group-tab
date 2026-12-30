@@ -5,14 +5,18 @@ import {withTrace} from '../client/artifact-panel.js'
 import {teamConfig} from '../lib/team.mjs'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-test('首次异步同步后外部成员建议进入工作群，六栏可切换',async()=>{
+for(const mode of ['modern','legacy','unsupported','external'])test(mode+'：首次同步、路由兼容和六栏切换',async()=>{
  let def,tab,i=0;const effects=[],state=[],win=new EventTarget()
  win.__ModuleLoader__={load:x=>def=x}
  const data={thread:{messages:[],members:[],files:[]},crew:{root:'s',chat:[],tasks:[],members:[],plan:{}},harness:{scope:'mixed',members:[{id:'x',name:'测试员',advice:'样本建议'}],tasks:[]}}
  const sandbox={window:win,document:new EventTarget(),AbortSignal,clearTimeout,setTimeout:()=>0,fetch:async path=>({ok:true,json:async()=>data[path.split('/').pop()]})}
  runInNewContext(readFileSync(new URL('../client.js',import.meta.url),'utf8'),sandbox)
  const React={createElement:(type,p,...children)=>({type,p,children}),useState(v){const k=i++;if(!(k in state))state[k]=typeof v==='function'?v():v;return [state[k],x=>state[k]=typeof x==='function'?x(state[k]):x]},useRef:v=>React.useState({current:v})[0],useEffect:f=>effects.push(f),useLayoutEffect(){},useMemo:f=>f(),useCallback:f=>f,useSyncExternalStore:(_,get)=>get()}
- const sidebar={hostRouteUrl:p=>p,registerTab:t=>tab=t}
+ const sidebar={registerTab:t=>tab=t},requests=[]
+ win.location=new URL(mode==='unsupported'?'https://example.org/':'http://127.0.0.1:43129/app')
+ if(mode==='modern')sidebar.hostRouteUrl=async p=>'host://app/'+p
+ const serve=sandbox.fetch
+ sandbox.fetch=async p=>{requests.push(p);if(mode==='external'&&p.endsWith('workgroup-room3/api/crew'))return {status:409,ok:false,json:async()=>({externalCrew:true})};return serve(p)}
  def.factory(()=>React).apply({get:()=>({list:{getSnapshot:()=>({byId:{s:{id:'s',title:'样本'}}})}}),plugin:x=>x.apply({effect:f=>f(),betterSidebar:sidebar})})
  const app=tab.component({sessionId:'s'}),thread=app.type(app.p).children.at(-1);state.length=effects.length=0
  const render=()=>{i=0;return thread.type(thread.p)}
@@ -21,6 +25,9 @@ test('首次异步同步后外部成员建议进入工作群，六栏可切换',
  let reload;sandbox.setTimeout=fn=>{reload=fn;return 0}
  assert.match(JSON.stringify(render()),/正在同步群状态/)
  const cleanups=effects.slice().map(fn=>fn());await new Promise(setImmediate)
+ if(mode==='unsupported'){assert.deepEqual(requests,[]);assert.match(JSON.stringify(render()),/侧栏缺少路由接口/);assert.equal(reload,undefined);return}
+ assert.ok(requests.includes((mode==='modern'?'host://app/':win.location.origin+'/')+'workgroup-room3/api/thread'))
+ assert.equal(requests.some(p=>p.endsWith('group-tab/api/crew')),mode==='external')
  const first=scene();assert.equal(first.p.page,'工位');assert.equal(first.p.snapshot.readOnly,true)
  data.crew=crew;win.dispatchEvent(new Event('focus'));await reload()
  const ready=scene();assert.equal(ready.type,first.type);assert.equal(ready.p.snapshot.readOnly,false)

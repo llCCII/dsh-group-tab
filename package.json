@@ -1,6 +1,6 @@
 {
   "name": "dsh-workgroup-room3",
-  "version": "3.0.0-rc.44",
+  "version": "3.0.0-rc.45",
   "private": true,
   "description": "DSH 中文工作群：查看多智能体职责、任务进度和协作简报",
   "type": "module",
@@ -59,6 +59,7 @@
     "client/session-list.js",
     "client/artifact-panel.js",
     "lib/team.mjs",
+    "lib/crew/*.mjs",
     "lib/staffing-ledger.mjs"
   ],
   "dsh": {
