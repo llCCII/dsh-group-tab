@@ -1,6 +1,7 @@
 // 原创像素人物素材：26×40 站立/坐姿精灵 + 44×18 躺姿 + 16×16 头像。
 // 全部由绘制指令在模块加载时生成，再编译为横向同色游程；无外部图片、无 emoji。
-import { createCanvas, toRuns, solidCount } from './pixel.mjs'
+import { createCanvas, fromRows, toRuns, solidCount } from './pixel.mjs'
+import { brandFor } from './brand-pixels.mjs'
 
 export const SPRITE_W = 26
 export const SPRITE_H = 40
@@ -40,8 +41,50 @@ export const INTERN_LOOK = { key: 'intern', name: '实习生', hairStyle: 'short
 
 const TEMP_VARIANTS = [ROLE_LOOKS[7], ROLE_LOOKS[8], ROLE_LOOKS[9], ROLE_LOOKS[10]]
 
+// 有专属人设的模型保留家族剪影；编号只变化小饰件。
+const MODEL_LOOKS = {
+  openai: { hairStyle: 'slick', hair: '#26352e', hairLight: '#496c5b', cloth: '#e4e9e1', clothShade: '#abbab1', clothLight: '#ffffff', accent: '#19b68c', accentShade: '#107b60', pants: '#283631', pantsShade: '#17231f', shoes: '#202a25', shoesLight: '#3c5048', glasses: true, faceStyle: 'spark' },
+  deepseek: { hairStyle: 'whale', hair: '#2856a4', hairLight: '#5fa6f8', cloth: '#3d79d5', clothShade: '#234d96', clothLight: '#84caff', accent: '#70cfff', accentShade: '#326bb9', pants: '#222b50', pantsShade: '#161e3b', shoes: '#263862', shoesLight: '#5174b1', glasses: false, faceStyle: 'spark' },
+  claude: { hairStyle: 'bun', hair: '#4c3328', hairLight: '#93694a', cloth: '#cf8054', clothShade: '#9c5439', clothLight: '#f1af81', accent: '#ffe2c5', accentShade: '#c89d76', pants: '#493934', pantsShade: '#302420', shoes: '#372822', shoesLight: '#654a3b', faceStyle: 'calm' },
+  gemini: { hairStyle: 'perm', hair: '#242b62', hairLight: '#676ec9', cloth: '#7c8ff5', clothShade: '#5362c0', clothLight: '#b5c0ff', accent: '#f4bd67', accentShade: '#b68337', pants: '#383d6d', pantsShade: '#242a4e', shoes: '#353968', shoesLight: '#787ed6', faceStyle: 'spark' },
+  qwen: { hairStyle: 'cap', hair: '#263e55', hairLight: '#50799c', cloth: '#505bc9', clothShade: '#373d9c', clothLight: '#8696ff', accent: '#ab67ff', accentShade: '#713cba', pants: '#282d63', pantsShade: '#1c2047', shoes: '#303568', shoesLight: '#6c74c0', faceStyle: 'calm' },
+  kimi: { hairStyle: 'short', hair: '#28282f', hairLight: '#53546a', cloth: '#e9edf8', clothShade: '#a8b3d1', clothLight: '#ffffff', accent: '#5068ff', accentShade: '#3346bd', pants: '#313c61', pantsShade: '#202945', shoes: '#272d46', shoesLight: '#6573a2', faceStyle: 'calm' },
+  glm: { hairStyle: 'beanie', hair: '#293746', hairLight: '#4e708b', cloth: '#3084c0', clothShade: '#1e578c', clothLight: '#69c7f8', accent: '#2463aa', accentShade: '#15477e', pants: '#273d58', pantsShade: '#192b40', shoes: '#233851', shoesLight: '#4f7ea4', glasses: true, faceStyle: 'spark' },
+  doubao: { hairStyle: 'bob', hair: '#383345', hairLight: '#6b6079', cloth: '#d9e8f8', clothShade: '#9ab4d1', clothLight: '#f5fbff', accent: '#437eff', accentShade: '#2e54b3', pants: '#3b5683', pantsShade: '#263c62', shoes: '#293b61', shoesLight: '#627dad', faceStyle: 'calm' },
+  grok: { hairStyle: 'slick', hair: '#282c34', hairLight: '#586170', cloth: '#434b59', clothShade: '#252a33', clothLight: '#727d91', accent: '#dbe1e7', accentShade: '#8f9ba8', pants: '#252a33', pantsShade: '#14171e', shoes: '#1d2026', shoesLight: '#4c5460', glasses: true, faceStyle: 'calm' },
+  minimax: { hairStyle: 'cap', hair: '#512b38', hairLight: '#8f5165', cloth: '#d85b6b', clothShade: '#9f384b', clothLight: '#fa91a0', accent: '#ffc2b5', accentShade: '#b87973', pants: '#513440', pantsShade: '#38222d', shoes: '#462c35', shoesLight: '#8b5467', faceStyle: 'spark' },
+}
+const CHARACTER_FAMILIES = new Set(['deepseek', 'doubao', 'claude', 'gemini'])
+const MODEL_VARIANTS = [
+  { hairStyle: 'slick', glasses: true, faceStyle: 'spark' },
+  { hairStyle: 'fringe', glasses: false, faceStyle: 'calm' },
+  { hairStyle: 'bun', glasses: true, faceStyle: 'spark' },
+  { hairStyle: 'perm', glasses: false, faceStyle: 'calm' },
+  { hairStyle: 'flattop', glasses: false, faceStyle: 'spark' },
+  { hairStyle: 'cap', glasses: true, faceStyle: 'calm' },
+  { hairStyle: 'fringe', glasses: true, faceStyle: 'spark' },
+  { hairStyle: 'visor', glasses: false, faceStyle: 'calm' },
+]
+export function modelLabel(member) {
+  const m = member || {}
+  const brand = brandFor(m.modelName)
+  const number = m.modelNumber == null ? '' : String(m.modelNumber).replace(/^#+/, '')
+  return { brand, number, name: brand === 'generic' ? number : brand + (number ? ' ' + number : '') }
+}
 export function lookOf(member) {
   const m = member || {}
+  if (m.modelName || m.modelNumber != null) {
+    const { brand, number } = modelLabel(m)
+    const base = MODEL_LOOKS[brand]
+    const instance = Number.parseInt(number, 10) - 1
+    const variant = base && Number.isInteger(instance) && instance >= 0 ? MODEL_VARIANTS[instance % MODEL_VARIANTS.length] : null
+    return {
+      key: 'model-' + brand + (variant ? '-' + (instance % MODEL_VARIANTS.length) : ''),
+      name: brand, modelBrand: brand,
+      ...(base ? { ...SKIN, ...PANTS, ...base } : hashId(m.id) % 2 ? INTERN_LOOK : ROLE_LOOKS[hashId(m.id) % ROLE_LOOKS.length]),
+      ...(CHARACTER_FAMILIES.has(brand) ? { modelVariant: variant ? instance % MODEL_VARIANTS.length : 0 } : variant || {}),
+    }
+  }
   const seat = m.seat
   if (Number.isInteger(seat) && seat >= 0 && seat <= 6) return ROLE_LOOKS[seat]
   if (m.mentorId) {
@@ -67,14 +110,108 @@ export function paletteOf(look) {
     t: '#9aa5bd', T: '#5b6782', x: '#3a4057',
     y: '#ffd35c', Y: '#d99a2b',
     r: '#d94a3d', R: '#9e2f28', m: '#b3565c',
+    j: '#d3efff', O: '#f48a4f',
+    B: '#679cff', V: '#f27373', G: '#57d3a2', Q: '#ffd86e',
     u: 'rgba(20,16,40,0.24)',
   }
 }
 
 // ---------- 头部 ----------
+const WHALE_HOOD = fromRows([
+  '.........eeeeeeee.........',
+  '.......eeccccccccee.......',
+  '......eclllllcccccce......',
+  '.....ecllcccckcccckce.....',
+  '..e.ecccjzzzzzzzzjcce.e...',
+  '.eeeecjjjhhhhhhhhjjceeee..',
+  '.ecccejzhggghhhhzzjeclce..',
+  '..eclcejh......h.jeclce...',
+  '...eeejh........hjeee.....',
+  '.....ejh..........hje.....',
+  '......hh..........hh......',
+  '.....ehg..........ghe.....',
+  '.....ehg..........ghe.....',
+  '.....ehg..........ghe.....',
+  '.....ehg..........ghe.....',
+  '.....ehg..........ghe.....',
+  '......hgg........ggh......',
+  '......ehg........ghe......',
+  '.......hg........gh.......',
+  '.......eh........he.......',
+  '........h........h........',
+])
+
+const WHALE_BUST = fromRows([
+  '.....eeeeee.....',
+  '....eclcccce....',
+  '...eclcckckce...',
+  '.eeccjzzzzjccee.',
+  'eclcjjhhhhjjclce',
+  '.ecljhgghhjclee.',
+  '..eejh...hjcee..',
+  '...ehg....ghe...',
+  '...ehg....ghe...',
+  '...ehg....ghe.ee',
+  '...ehg....ghecl.',
+  '...ehg....ghec..',
+  '...ehg....ghcce.',
+  '...ehg.zz.ghe.ee',
+  '....hg.zz.gh....',
+  '....eh.zz.he....',
+])
+
+// 侧举的鲸尾在工位挡住腿部时仍能露出两个尾叶。
+const WHALE_TAIL = fromRows([
+  '......ee',
+  '.....eel',
+  '....ecll',
+  '...eccc.',
+  '...ecl..',
+  '..eccc..',
+  '..eclcc.',
+  '.eccelce',
+  '.ecc.eee',
+  'ecc.....',
+  'ecc.....',
+  'ee......',
+])
+
+const CLAUDE_PIN = fromRows([
+  'O.O.O',
+  '.OOO.',
+  'OOyOO',
+  '.OOO.',
+  'O.O.O',
+])
+const GEMINI_PIN = fromRows([
+  '..B..',
+  '.BBV.',
+  'GGzVV',
+  '.GQQ.',
+  '..Q..',
+])
+
+function drawFamilyPin(c, look, bust = false) {
+  if (look.modelBrand === 'claude') c.stamp(CLAUDE_PIN, bust ? 11 : 18, 0)
+  if (look.modelBrand === 'gemini') c.stamp(GEMINI_PIN, bust ? 10 : 17, 0)
+  if (look.modelBrand === 'doubao') c.hline(bust ? 9 : 15, bust ? 4 : 5, 3, 'a')
+  if (look.modelVariant == null) return
+  const x = bust ? 4 : 9, y = bust ? 13 : 15
+  for (let i = 0; i < 3; i++) if (look.modelVariant & (1 << i)) c.px(x + i, y, 'a')
+}
+
 function drawHair(c, look) {
   const h = 'h', g = 'g', a = 'a', b = 'b'
   switch (look.hairStyle) {
+    case 'whale':
+      c.stamp(WHALE_HOOD, 0, 0)
+      break
+    case 'bob':
+      c.rect(7, 2, 12, 2, h); c.rect(5, 4, 16, 9, h)
+      c.rect(8, 7, 10, 7, 's'); c.rect(8, 7, 3, 1, h)
+      c.rect(6, 12, 2, 2, h); c.rect(18, 12, 2, 2, h)
+      c.hline(8, 4, 6, g); c.vline(6, 7, 4, g)
+      break
     case 'short':
       c.rect(8, 2, 10, 1, h); c.rect(6, 3, 14, 3, h); c.px(6, 3, '.'); c.px(19, 3, '.')
       c.rect(6, 6, 2, 4, h); c.rect(18, 6, 2, 4, h)
@@ -114,6 +251,20 @@ function drawHair(c, look) {
       c.rect(7, 6, 3, 1, h); c.rect(15, 6, 4, 1, h)
       c.rect(13, 2, 1, 4, g)
       break
+    case 'fringe':
+      c.rect(7, 1, 12, 2, h); c.rect(5, 3, 16, 3, h)
+      c.rect(6, 6, 2, 3, h); c.rect(18, 6, 2, 3, h)
+      c.rect(8, 6, 4, 2, g); c.px(15, 6, h); c.px(16, 6, h)
+      c.rect(9, 3, 2, 1, g)
+      break
+    case 'flattop':
+      c.rect(8, 0, 10, 2, h); c.rect(6, 2, 14, 4, h); c.rect(6, 6, 2, 4, h); c.rect(18, 6, 2, 4, h)
+      c.rect(8, 6, 3, 1, h); c.rect(16, 6, 3, 1, h); c.rect(10, 2, 4, 1, g)
+      break
+    case 'visor':
+      c.rect(7, 2, 12, 2, h); c.rect(6, 4, 14, 2, h); c.rect(6, 6, 2, 3, h); c.rect(18, 6, 2, 3, h)
+      c.rect(7, 6, 12, 1, g); c.rect(16, 6, 2, 1, 'x')
+      break
   }
 }
 
@@ -123,6 +274,7 @@ function drawFace(c, look, mode) {
   c.rect(8, 14, 10, 1, 's'); c.px(8, 14, 'd'); c.px(17, 14, 'd')
   c.px(6, 9, 'd'); c.px(6, 10, 'd'); c.px(19, 9, 'd'); c.px(19, 10, 'd')
   drawHair(c, look)
+  drawFamilyPin(c, look)
   // 腮红
   c.px(7, 11, 'd'); c.px(18, 11, 'd')
   const eyes = (ry) => { c.rect(8, ry, 2, 2, 'k'); c.rect(15, ry, 2, 2, 'k'); c.px(8, ry, 'z'); c.px(15, ry, 'z') }
@@ -141,6 +293,11 @@ function drawFace(c, look, mode) {
     case 'sad': closed(); sad(); break
     case 'down-sad': eyes(9); sad(); break
     default: eyes(8); c.px(12, 12, 'm'); c.px(13, 12, 'm')
+  }
+  if (look.faceStyle === 'spark') {
+    c.px(9, 8, 'z'); c.px(16, 8, 'z'); c.px(8, 11, 'd'); c.px(17, 11, 'd')
+  } else if (look.faceStyle === 'calm') {
+    c.hline(8, 8, 2, 'g'); c.hline(15, 8, 2, 'g')
   }
   if (look.glasses) {
     c.hline(7, 7, 4, 'x'); c.px(7, 8, 'x'); c.px(7, 9, 'x'); c.hline(7, 10, 4, 'x')
@@ -200,8 +357,18 @@ function base(c, look, opt) {
   opt = opt || {}
   // 影子
   c.rect(7, 38, 12, 1, 'u'); c.rect(5, 39, 16, 1, 'u')
+  const whale = look.hairStyle === 'whale'
+  if (whale) c.stamp(WHALE_TAIL, 18, opt.legs === 'walkA' ? 14 : opt.legs === 'walkB' ? 16 : 15)
   drawLegs(c, opt.legs || 'stand')
   drawTorso(c)
+  if (whale) {
+    c.rect(10, 19, 7, 7, 'j'); c.rect(11, 19, 5, 5, 'z'); c.hline(11, 26, 5, 'j')
+    c.px(11, 18, 'z'); c.px(15, 18, 'z')
+    if (look.key !== 'model-deepseek') {
+      const scarf = ['a','Y','R','m','z','T','y','b'][look.modelVariant]
+      c.rect(9, 18, 9, 2, scarf); c.rect(15, 19, 2, 5, scarf)
+    }
+  }
   // 脖子
   c.rect(11, 15, 4, 2, 'd')
   drawFace(c, look, opt.face)
@@ -486,7 +653,13 @@ function buildBust(look) {
   c.rect(5, 2, 6, 10, 's'); c.rect(4, 6, 1, 3, 'd'); c.rect(11, 6, 1, 3, 'd')
   // 头发（简化版，按发型）
   const st = look.hairStyle
-  if (st === 'bald') {
+  if (st === 'whale') {
+    c.rect(5, 6, 6, 5, 's')
+    c.stamp(WHALE_BUST, 0, 0)
+  } else if (st === 'bob') {
+    c.rect(4, 1, 8, 2, 'h'); c.rect(3, 3, 10, 8, 'h')
+    c.rect(5, 5, 6, 6, 's'); c.hline(5, 3, 4, 'g'); c.px(5, 5, 'h')
+  } else if (st === 'bald') {
     c.rect(3, 5, 1, 3, 'h'); c.rect(12, 5, 1, 3, 'h'); c.px(6, 3, 'i'); c.px(7, 3, 'i'); c.px(8, 3, 'i')
   } else if (st === 'beanie' || st === 'cap') {
     c.rect(4, 1, 8, 4, 'a'); c.rect(3, 4, 10, 1, 'b'); if (st === 'cap') c.rect(9, 4, 5, 1, 'b')
@@ -497,6 +670,12 @@ function buildBust(look) {
     c.rect(3, 1, 10, 4, 'h'); c.rect(2, 3, 2, 4, 'h'); c.rect(12, 3, 2, 4, 'h'); c.rect(4, 4, 3, 1, 'h'); c.rect(9, 4, 3, 1, 'h')
   } else if (st === 'slick') {
     c.rect(4, 1, 8, 4, 'h'); c.rect(3, 4, 1, 3, 'h'); c.rect(12, 4, 1, 3, 'h'); c.rect(7, 1, 1, 4, 'g')
+  } else if (st === 'flattop') {
+    c.rect(3, 0, 10, 3, 'h'); c.rect(3, 3, 1, 3, 'h'); c.rect(12, 3, 1, 3, 'h'); c.rect(5, 1, 4, 1, 'g')
+  } else if (st === 'fringe') {
+    c.rect(4, 1, 8, 4, 'h'); c.rect(3, 3, 1, 4, 'h'); c.rect(12, 3, 1, 4, 'h'); c.rect(5, 4, 3, 1, 'g'); c.rect(9, 4, 3, 1, 'h')
+  } else if (st === 'visor') {
+    c.rect(4, 1, 8, 4, 'h'); c.rect(4, 5, 8, 1, 'g'); c.rect(3, 4, 1, 3, 'h'); c.rect(12, 4, 1, 3, 'h'); c.rect(9, 4, 2, 1, 'x')
   } else {
     c.rect(4, 1, 8, 4, 'h'); c.rect(3, 4, 1, 3, 'h'); c.rect(12, 4, 1, 3, 'h'); c.rect(5, 2, 3, 1, 'g')
   }
@@ -504,10 +683,13 @@ function buildBust(look) {
   c.rect(5, 6, 2, 2, 'k'); c.rect(9, 6, 2, 2, 'k'); c.px(5, 6, 'z'); c.px(9, 6, 'z')
   c.px(7, 9, 'm'); c.px(8, 9, 'm')
   c.px(4, 8, 'd'); c.px(11, 8, 'd')
+  if (look.faceStyle === 'spark') { c.px(6, 6, 'z'); c.px(10, 6, 'z'); c.px(4, 8, 'd'); c.px(11, 8, 'd') }
+  else if (look.faceStyle === 'calm') { c.hline(5, 6, 2, 'g'); c.hline(9, 6, 2, 'g') }
   if (look.glasses) {
     c.hline(4, 5, 4, 'x'); c.hline(4, 8, 4, 'x'); c.hline(8, 5, 4, 'x'); c.hline(8, 8, 4, 'x')
     c.px(7, 6, 'x'); c.px(8, 6, 'x')
   }
+  drawFamilyPin(c, look, true)
   c.px(0, 0, '.')
   return c
 }
@@ -519,6 +701,7 @@ const DEFAULT_LOOK = ROLE_LOOKS[0]
 function compilePose(name, look) {
   look = look || DEFAULT_LOOK
   const key = name + '|' + look.key + '|' + look.hairStyle + '|' + (look.glasses ? 1 : 0)
+    + '|' + (look.faceStyle || '') + '|' + (look.accent || '') + '|' + (look.faceStyle === 'calm' ? look.hairLight : '')
   if (cache.has(key)) return cache.get(key)
   const builder = POSE_BUILDERS[name]
   if (!builder) throw new Error('unknown pose: ' + name)

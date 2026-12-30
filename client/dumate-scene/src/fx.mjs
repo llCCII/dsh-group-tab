@@ -189,6 +189,48 @@ function clearMemberWalks(engine, memberId, kinds) {
   engine.walks = engine.walks.filter((w) => !(w.memberId === memberId && kinds.includes(w.kind)))
 }
 
+// Keep departing sprites outside the live roster: they own no seat or task.
+export function syncOfficeWalks(engine, actors, encounters, now, reduced) {
+  const next = new Map(actors.map(a=>[a.id,a]))
+  const previous = engine.officeRoster
+  engine.officeRoster = next
+  if (!previous || reduced) {
+    engine.walks = []
+    return
+  }
+  const busy = new Set()
+  for (const e of [...encounters.queue,...encounters.active.map(item=>item.event)]) {
+    if (e.mode==='handoff') { busy.add(e.from); busy.add(e.to) }
+  }
+  const walk = (actor, leaving) => {
+    const {id,x,y}=actor
+    const current=activeWalk(engine,id,now)
+    const route=routeFromEntry(x,y)
+    // The painted office opens on the right, not at the meeting table.
+    const points=[[794,193],[726,193],...route.slice(1)]
+    if(leaving)points.reverse()
+    if(current){
+      const leg=current.walk.points
+      const travelled=polylineLength(leg)*current.p
+      let length=0, i=1
+      for(;i<leg.length;i++){
+        length+=Math.hypot(leg[i][0]-leg[i-1][0],leg[i][1]-leg[i-1][1])
+        if(length>=travelled)break
+      }
+      points.splice(0,points.length,[current.x,current.y],...leg.slice(0,i).reverse())
+      if(!leaving)points.push([x,y])
+    }
+    clearMemberWalks(engine,id,['in','out'])
+    engine.walks.push({memberId:id,kind:leaving?'out':'in',actor,points,start:now,preMs:0,
+      dur:clamp(polylineLength(points)*4,450,4200)})
+  }
+  for(const a of actors)if(!previous.has(a.id)&&a.seat!==0)walk(a,false)
+  for(const [id,a] of previous)if(!next.has(id)){
+    if(busy.has(id))next.set(id,a)
+    else walk(a,true)
+  }
+}
+
 function handleArrive(engine, e, key, t, ctx) {
   const id = e.refId != null ? String(e.refId) : (e.to != null ? String(e.to) : null)
   const a = actorOf(ctx, id)

@@ -65,6 +65,8 @@ export const SCENE_CSS = `
 .dms-plate{pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;gap:calc(3*var(--u));margin:0;padding:calc(1*var(--u)) calc(5*var(--u));font:inherit;font-size:1em;font-weight:700;line-height:1.25;color:#fff;background:rgba(22,26,46,.94);border:calc(1.5*var(--u)) solid var(--plate,#9aa5bd);border-radius:calc(2*var(--u));box-shadow:0 calc(1.5*var(--u)) 0 rgba(0,0,0,.45);letter-spacing:.02em}
 .dms-plate{max-width:100%}
 .dms-plate>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dms-plate__model{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e1ebff;font-size:.82em;font-weight:700;letter-spacing:.01em}
+.dms-plate__sub{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.76em;font-weight:600;line-height:1.3;text-shadow:0 1px 2px #101426}
 .dms-plate__dot{flex-shrink:0}
 .dms-plate:hover{background:#252c4c}
 .dms-plate:focus-visible{outline:calc(2*var(--u)) solid #ffd35c;outline-offset:calc(1*var(--u))}

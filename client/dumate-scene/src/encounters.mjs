@@ -119,7 +119,7 @@ export function holdEncounter(engine,id,name,on,now) {
   if(!holding&&item.heldAt!=null){item.paused+=Math.max(0,now-item.heldAt);item.heldAt=null}
 }
 
-export function syncEncounters(engine,{scope,events,actors,hidden=new Set(),reduced=false,now}) {
+export function syncEncounters(engine,{scope,events,actors,hidden=new Set(),reduced=false,now,walking}) {
   const inventory=new Map((events||[]).filter(valid).map(e=>[e.id,e]))
   if(!engine.hydrated||engine.scope!==scope){
     engine.hydrated=true;engine.scope=scope;engine.seen=new Set(inventory.keys());engine.queue=[];engine.active=[];engine.routes.clear()
@@ -144,6 +144,7 @@ export function syncEncounters(engine,{scope,events,actors,hidden=new Set(),redu
   }
   for(let i=0;i<engine.queue.length&&engine.active.length<3;){
     const event=engine.queue[i], from=byId.get(event.from), possible=byId.get(event.to)
+    if(walking?.has(event.from)||walking?.has(event.to)){i++;continue}
     const to=alive(possible,hidden)?possible:null
     let reuse=null
     if(to)reuse=engine.active.find(x=>x.path&&pair(x.event,event)&&encounterClock(x,now)>=x.arrive+TRANSFER_MS&&encounterClock(x,now)>=x.readEnd&&encounterClock(x,now)<x.readEnd+170)

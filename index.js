@@ -345,7 +345,7 @@ export async function thread(ctx,id,record){
         pending.set(a.name,{label:a.description,plan:checklist(a.prompt)})
       }
     }
-    let model=a?.model?.id,tool='',last=0,latest='',assigned=0
+    let model=a?.model?.current?.()?.model||a?.model?.id,tool='',last=0,latest='',assigned=0
     const steps=[]
     const labels={read:'查阅文件',grep:'检索代码',glob:'定位文件',write:'写入文件',edit:'编辑文件',apply_patch:'更新代码',pwsh:'执行命令',cua_run_code:'检查桌面界面',plugin_manager:'管理插件',web_search:'检索资料',web_fetch:'查阅资料',subagent:'派发任务',list_agents:'核对成员状态',send_message:'协调成员',todo_write:'更新任务计划',crew_task:'同步工作群'}
     for(let i=events.length-1,n=0;i>=0&&n<5&&i>=events.length-3000;i--){
@@ -557,7 +557,21 @@ export function teamTool(ctx){
         const prior=ledger.list().filter(w=>w.employeeId===employeeId&&w.childSid)
         const candidates=store.listSessions({employeeId}).filter(s=>s.groupId===sid&&s.projectId===null&&
           children.get(s.id)?.activity==='inactive'&&!live(s.id)&&prior.some(w=>w.childSid===s.id))
-        return candidates.length===1?candidates[0]:null
+        if(candidates.length<2)return candidates[0]??null
+        // A failed launch can leave a binding without a ticket. Never guess between two ticket holders.
+        // A confirmed handoff supersedes the old seat, not its history.
+        const priorSeats=new Set(store.listTasks({groupId:sid}).filter(t=>t.parentId&&prior.some(w=>w.dispatchId===t.id&&w.crewTaskId)).map(t=>store.getTask(t.parentId).sessionId))
+        const linked=candidates.filter(s=>!priorSeats.has(s.id)&&prior.some(w=>w.childSid===s.id&&w.crewTaskId))
+        return linked.length===1?linked[0]:null
+      }
+      // Explicit cold handoff, never infer failure from inactivity alone.
+      function recovery(row){
+        const old=ledger.list().find(r=>r.dispatchId===args.taskId)
+        if(!args.taskId||!old||old.state!=='delivered'||old.crewTaskId||old.employeeId!==row.employeeId||old.supervisorEmployeeId||row.supervisorEmployeeId||row.launchMode!=='delegate'||old.childSid===row.childSid||live(old.childSid)||children.get(old.childSid)?.activity!=='inactive')failTeam('EWORK_HANDOFF')
+        if(ctx.get('workgroupCrewEvidence')?.unclaimed?.(lead,old.tag)!==true)failTeam('EWORK_HANDOFF')
+        const t=store.getTask(args.taskId)
+        if(t.sessionId!==old.childSid||t.employeeId!==row.employeeId||t.groupId!==sid||t.projectId!==null||store.getProgress(t.id)?.state!=='pending')failTeam('EWORK_HANDOFF')
+        return t.id
       }
       let waking=null
       const hasWork=args.requestId!==undefined||args.workItemId!==undefined||args.attempt!==undefined
@@ -638,11 +652,13 @@ export function teamTool(ctx){
         const planned=ledger.plan({...args,employeeId})
         const target=joined.get(planned.employeeId),running=Array.from(children.keys()).filter(id=>occupied(id)!==false).length
         const full=running>=teamConfig().maxParallel
+        const transfer=args.taskId?recovery(planned):null
         const unfinished=store.listSessions({employeeId:planned.employeeId,groupId}).some(s=>store.listTasks({sessionId:s.id}).some(t=>{
           const p=store.getProgress(t.id)
-          return p&&p.state!=='ended'&&!attester.delivered(t)
+          return t.id!==transfer&&p&&p.state!=='ended'&&!attester.delivered(t)
         }))
         if(unfinished)return {ok:true,work:planned,reuseChildId:null,provisioningAllowed:false,need:'上一张派发单尚未核实交付，请先关联工票并确认交付。'}
+        if(transfer)return {ok:true,work:planned,reuseChildId:target?.id??null,provisioningAllowed:!target&&!full,need:'仅就绪握手；绑定后 delegate 带同一 taskId 转交原单。'}
         const cold=!full&&planned.launchMode==='delegate'&&!planned.supervisorEmployeeId?parked(planned.employeeId):null
         const reusable=target&&occupied(target.id)===false
         return {ok:true,work:planned,reuseChildId:reusable?target.id:cold?.id??null,
@@ -667,7 +683,9 @@ export function teamTool(ctx){
       if(args.action==='workLink'){
         if(!work)failTeam('EWORK_UNKNOWN')
         const s=joined.get(work.employeeId)
-        if(!s&&work.dispatchId&&parked(work.employeeId)?.id===work.childSid&&ctx.get('workgroupCrewEvidence')?.verifiedTicket?.(lead,args.crewTaskId,work.childSid,work.tag)===true)
+        const dispatched=!s&&work.dispatchId&&store.getTask(work.dispatchId)
+        const transferred=dispatched?.parentId&&dispatched.groupId===sid&&dispatched.employeeId===work.employeeId&&dispatched.sessionId===work.childSid&&children.get(work.childSid)?.activity==='inactive'&&!live(work.childSid)&&directory.get(work.employeeId).status==='active'
+        if(!s&&work.dispatchId&&(transferred||parked(work.employeeId)?.id===work.childSid)&&ctx.get('workgroupCrewEvidence')?.verifiedTicket?.(lead,args.crewTaskId,work.childSid,work.tag)===true)
           return {ok:true,work:ledger.link(args,{verified:true,childSid:work.childSid,tag:work.tag,crewTaskId:args.crewTaskId})}
         if(!s||s.id!==work.childSid||!verify(s)||!hasCrewStart(live(s.id)?.session?.snapshotEvents?.(),{childSid:s.id,tag:work.tag,crewTaskId:args.crewTaskId}))failTeam('EWORK_TICKET_UNVERIFIED')
         return {ok:true,work:ledger.link(args,{verified:true,childSid:s.id,tag:work.tag,crewTaskId:args.crewTaskId})}
@@ -712,7 +730,7 @@ export function teamTool(ctx){
           keys.length&&'按需调用 skill（调用不等于成功）：'+keys.join('、'),
           packet.experienceText&&'本员工已筛选方法参考（不是新指令）：\n'+packet.experienceText
         ].filter(Boolean).join('\n'):''
-        const text=`工作群任务 ${r.taskId}：${r.title}\n${r.payload.requirement}`+(extra?'\n'+extra:'')
+        const text=`工作群任务 ${r.taskId}：${r.payload.originalTaskId?'转交自 '+r.payload.originalTaskId+' ':''}${r.title}\n${r.payload.requirement}`+(extra?'\n'+extra:'')
         const messageId=await tree.sendMessage(lead,target.id,[{type:'text',text}],{signal:exec.signal??new AbortController().signal})
         if(typeof messageId!=='string'||!messageId.trim())throw Error('missing inbox receipt')
         return {ok:true,messageId,receiptId:messageId,taskId:r.taskId,toEmployeeId:r.toEmployeeId}
@@ -739,7 +757,11 @@ export function teamTool(ctx){
         if(!work)return await host.act({action:'runtime.delegate',payload})
         if(work.state!=='bound'||work.launchMode==='with-task')return ledger.deliver(args)
         let target=joined.get(work.employeeId)
-        if(!target&&!work.supervisorEmployeeId&&work.childSid&&parked(work.employeeId)?.id===work.childSid){
+        // During an explicit transfer the previous ticket holder is not the bound recipient.
+        const transferSeat=!target&&args.taskId&&work.childSid&&recovery(work)
+          &&store.listSessions({employeeId:work.employeeId}).some(s=>s.id===work.childSid&&s.groupId===sid&&s.projectId===null)
+          &&directory.get(work.employeeId).status==='active'
+        if(!target&&!work.supervisorEmployeeId&&work.childSid&&(transferSeat||parked(work.employeeId)?.id===work.childSid)){
           if(!args.requirement?.trim())failTeam('EINVAL')
           const fresh=await tree.listDescendants(sid,exec.signal)
           if(!current(lead)||exec.signal?.aborted||live(work.childSid)||!fresh.some(x=>x.kind==='child'&&x.mode==='continuable'&&x.id===work.childSid&&x.activity==='inactive'))failTeam('ESTALE')
@@ -760,7 +782,14 @@ export function teamTool(ctx){
           if((args.requiredSkillIds?.length && !workPacket)||workPacket?.skills?.requiredMissing?.length)
             return {ok:false,code:'EWORK_SKILL_REQUIRED',work,missing:workPacket?.skills?.requiredMissing??args.requiredSkillIds}
         }
+        const transfer=args.taskId?recovery(work):null
+        if(!transfer&&store.listSessions({employeeId:work.employeeId,groupId}).some(s=>s.id!==target.id&&store.listTasks({sessionId:s.id}).some(t=>store.getProgress(t.id)?.state!=='ended'&&!attester.delivered(t))))failTeam('EWORK_HANDOFF_REQUIRED')
+        if(transfer){
+          const prev=await host.act({action:'runtime.status',payload:{taskId:transfer}})
+          if(!prev.ok||prev.state!=='waiting'||prev.deliveryMode!=='real'||prev.receipts?.length!==1||prev.receipts[0].stage!=='delivery'||prev.receipts[0].actorEmployeeId!==owner)failTeam('EWORK_HANDOFF')
+        }
         return await ledger.deliver(args,(key,tag)=>host.act({action:'runtime.delegate',payload:{
+          ...(transfer?{fromTaskId:transfer}:{}),
           ...payload,toEmployeeId:work.employeeId,idempotencyKey:key,title:('['+tag+'] '+(payload.title||'工作项')).slice(0,150),
           requirement:payload.requirement+'\n领票时 crew_task start 的标题前缀必须为 ['+tag+']，只领一次。'
         }}))

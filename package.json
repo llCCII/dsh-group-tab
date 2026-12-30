@@ -1,6 +1,6 @@
 {
   "name": "dsh-workgroup-room3",
-  "version": "3.0.0-rc.30",
+  "version": "3.0.0-rc.44",
   "private": true,
   "description": "DSH 中文工作群：查看多智能体职责、任务进度和协作简报",
   "type": "module",
@@ -23,6 +23,7 @@
     "client/wg1.js",
     "client/ds-core/",
     "client/dumate-scene/",
+    "!client/dumate-scene/src/portraits.mjs",
     "client/modeling.js",
     "client/teaching.js",
     "client/universal.js",

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
 import * as artifactPanel from '../client/artifact-panel.js'
+import * as timelineKit from '../client/timeline.js'
 
 const shell=readFileSync(new URL('../client/room-shell.js',import.meta.url),'utf8')
-const index=runInNewContext(shell.slice(shell.indexOf('  function artifactMessageRef('),shell.indexOf('  function ResultsPanel('))+'\nresultIndex',{wgr3:{artifactPanel}})
+const index=runInNewContext(shell.slice(shell.indexOf('  function artifactMessageRef('),shell.indexOf('  function ResultsPanel('))+'\nresultIndex',{timelineKit,wgr3:{artifactPanel}})
 const shown=Object.freeze({groupId:'g',name:'Review.pdf',path:'a/Review.pdf',type:'present',authorName:'林老师',version:'1700-99',task:{id:'T8',title:'质量核查'},messageId:'M41'})
 const link=Object.freeze({name:'Review.pdf',path:'b/Review.pdf',type:'link',version:'1699-77',stale:true})
 

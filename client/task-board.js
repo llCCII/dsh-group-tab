@@ -6,47 +6,103 @@ function group(t){
   return ['已交付','已关闭','已取消'].includes(t.state)?3:2
 }
 function stuck(t){return ['卡住','阻塞'].includes(t.state)||t.state==='执行中'&&(t.recovery||t.blocked)}
-export function boardRows(crew,sid){
-  if(!sid||!crew||crew.blind||crew.root!=null&&crew.root!==sid||!Array.isArray(crew.tasks))return []
+function activeBlocks(crew,sid,rows){
+  const blocks=new Map(),resumed=new Map(),owners=new Map()
+  if(!Array.isArray(crew.chat))return blocks
+  for(const t of rows.values())owners.set(t.ownerId,owners.has(t.ownerId)?null:t.id)
+  for(const e of crew.chat){
+    if(!e?.sid||!Number.isFinite(e.at)||[e.root,e.groupId].some(k=>k!=null&&k!==sid))continue
+    const id=e.taskId||owners.get(e.sid),t=rows.get(id)
+    if(!t||t.ownerId!==e.sid||!['执行中','卡住','阻塞'].includes(t.state)||e.at<(t.startedAt||0))continue
+    if(e.kind==='block'&&e.taskId&&(!blocks.has(id)||blocks.get(id).at<=e.at))blocks.set(id,e)
+    if(['progress','done','claim'].includes(e.kind))resumed.set(id,Math.max(resumed.get(id)??0,e.at))
+  }
+  for(const [id,e] of blocks)if(resumed.get(id)>e.at)blocks.delete(id)
+  return blocks
+}
+function scopedRows(crew,sid){
   const rows=new Map()
+  if(!sid||!crew||crew.blind||crew.root!=null&&crew.root!==sid||!Array.isArray(crew.tasks))return rows
   for(const t of crew.tasks)if(t?.id&&[t.root,t.groupId].every(k=>k==null||k===sid))rows.set(t.id,t)
+  if(rows.size)for(const [id,event] of activeBlocks(crew,sid,rows)){
+    const t=rows.get(id)
+    rows.set(id,{...t,blocked:t.blocked||event.text||true,blockEvent:event})
+  }
+  return rows
+}
+export function boardRows(crew,sid){
+  const rows=scopedRows(crew,sid)
   const rank=t=>stuck(t)?-1:group(t)
   return [...rows.values()].sort((a,b)=>rank(a)-rank(b)||(b.updatedAt||0)-(a.updatedAt||0))
 }
+export function boardSummary(crew,sid){
+  const blocks=new Map()
+  let count=0
+  for(const t of scopedRows(crew,sid).values()){
+    if(group(t)===0)count++
+    if(!stuck(t)||!t.ownerId)continue
+    const event=t.blockEvent||{at:t.updatedAt||0,text:blockReason(t)||'工单 '+t.id+' 阻塞，需核实'}
+    if(!blocks.has(t.ownerId)||blocks.get(t.ownerId).at<=event.at)blocks.set(t.ownerId,event)
+  }
+  return {count,blocks}
+}
+export function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+function blockReason(t){return [t.recovery,t.blocked,t.blockEvent?.text].find(v=>typeof v==='string'&&v.trim())}
 function nextAction(t){
+  if(t.state==='待复审')return '异源复审'
+  if(t.state==='退回')return '负责人返工后提交'
   if(t.state==='待验收')return t.independent&&!t.approved?'异源复审':'主控验收'
   if(t.state==='已验收')return '主控交付'
   if(stuck(t))return '主控核实卡点'
   if(t.state==='执行中')return t.rework?'负责人返工后提交':'负责人提交结果'
   return ''
 }
-export function TaskBoard({R,crew,sid,name,brief}){
-  const h=R.createElement,[filter,set]=R.useState(-1),tasks=boardRows(crew,sid)
+export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
+  const h=R.createElement,[filter,set]=R.useState(-1),tasks=focusId!=null?[]:boardRows(crew,sid)
   const counts=groups.map((_,i)=>tasks.filter(t=>group(t)===i).length)
   const active=counts[filter]?filter:-1
   R.useEffect(()=>{if(active!==filter)set(-1)},[active,filter])
-  const shown=active<0?tasks:tasks.filter(t=>group(t)===active)
+  const [query,search]=R.useState(''),[limit,show]=R.useState(3)
+  const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shown=tasks.filter(t=>{
+    if(active>=0&&group(t)!==active)return false
+    if(!words.length)return true
+    const source=[t.id,t.title,t.ownerId?name(t.ownerId):'',nextAction(t)].join(' ').toLowerCase()
+    return words.every(word=>source.includes(word))
+  })
+  const remaining=shown.length-limit
   const row={display:'flex',alignItems:'baseline',flexWrap:'wrap',gap:6}
-  const tab=(title,i,n)=>h('button',{type:'button',key:i,style:{fontSize:13,margin:0,padding:'5px 7px',flex:'1 0 auto'},'aria-pressed':i===active,onClick:()=>set(i)},title+' '+n)
+  if(focusId!=null){
+    const target=scopedRows(crew,sid).get(focusId)
+    return h('section',{style:{overflowWrap:'anywhere',minWidth:0}},
+      h('div',{style:{...row,justifyContent:'space-between'}},h('strong',null,'工单 · '+focusId),h('button',{type:'button',onClick:onBack},'返回全部任务')),
+      target?card(target):h('p',{role:'status'},'这张工单已不在当前群记录中。'))
+  }
+  const tab=(title,i,n)=>h('button',{type:'button',key:i,style:{fontSize:13,margin:0,padding:'5px 7px',flex:'1 0 auto'},'aria-pressed':i===active,onClick:()=>{set(i);show(3)}},title+' '+n)
   return h('section',{style:{overflowWrap:'anywhere',minWidth:0}},
     h('div',{style:{...row,justifyContent:'space-between'}},h('strong',null,'本群复盘'),h('small',null,'已交付 '+tasks.filter(t=>t.state==='已交付').length+' / '+tasks.length)),
     !tasks.length?h('p',null,'暂无任务单。成员领票后，这里会显示负责人和进展。'):
     h('div',{role:'group','aria-label':'按任务状态筛选',style:{...row,gap:2,marginBlock:8}},tab('全部',-1,tasks.length),groups.map((g,i)=>counts[i]?tab(g,i,counts[i]):null)),
-    shown.slice(0,3).map(card),
-    shown.length>3?h('details',{key:sid+':'+active},h('summary',null,'查看其余 '+(shown.length-3)+' 项'),shown.slice(3).map(card)):null)
+    tasks.length>0&&h('input',{type:'search','aria-label':'搜索本群任务',placeholder:'任务号、标题、负责人或下一步',value:query,style:{width:'100%',boxSizing:'border-box'},onChange:e=>{search(e.target.value);show(3)}}),
+    tasks.length>0&&words.length>0&&h('small',{role:'status'},shown.length?'匹配 '+shown.length+' 项':'当前筛选下没有匹配任务'),
+    shown.slice(0,limit).map(card),
+    remaining>0&&h('button',{type:'button',onClick:()=>show(limit+20)},remaining>20?'再看 20 项（余 '+remaining+' 项）':'查看其余 '+remaining+' 项'),
+    limit>3&&shown.length>3&&h('button',{type:'button',onClick:()=>show(3)},'收起至前三项'))
     function card(t){
       const title=String(t.title||'').replace(/^\[WG-[\da-f]+\]\s*/i,'')||'未命名任务'
       const tone=['#ffd18b','var(--mint)','#b7c5d9','#b7c5d9'][group(t)]
-      const status=t.state==='已验收'?'已验收 · 待交付':t.state||'状态未知'
+      const status=stuck(t)?'阻塞':t.state==='待验收'&&t.independent&&!t.approved?'待复审':t.state==='已验收'?'已验收 · 待交付':t.state||'状态未知'
       const submitted=['待验收','已验收','已交付'].includes(t.state)
       const result=submitted&&t.submission
-      const text=stuck(t)&&t.recovery||result||(t.progress??(/^验收[:：]/.test(t.checkpoint)?'':t.checkpoint))
+      const reason=stuck(t)&&blockReason(t)
+      const text=reason||result||(t.progress??(/^验收[:：]/.test(t.checkpoint)?'':t.checkpoint))
       const next=nextAction(t)
       return h('div',{key:t.id,style:{marginBlock:10,padding:'2px 10px',borderInlineStart:'3px solid '+tone}},
         h('div',{style:row},h('b',{style:{color:tone}},status),h('small',null,t.ownerId?name(t.ownerId):'未指定负责人'),t.rework>0?h('small',null,'返工 '+t.rework+' 次'):null),
-        h('strong',null,title),text&&h('div',null,(stuck(t)?'卡点：':result?'结果：':'进展：')+brief({kind:'progress',text})),
+        h('strong',null,title),text&&h('div',null,(reason?'卡点：':result?'结果：':'进展：')+brief({kind:'progress',text})),
         !result&&h('div',null,h('small',null,'结果：未上报')),
         next&&h('div',null,'下一步：'+next),
+        onBlock&&t.blockEvent?.id&&stuck(t)&&h('button',{type:'button',onClick:()=>onBlock(t.blockEvent)},'查看卡点原消息'),
         h('details',null,h('summary',null,'原始记录 · '+t.id),h('div',{style:{whiteSpace:'pre-wrap'}},t.title),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))
     }

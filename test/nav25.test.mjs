@@ -13,14 +13,14 @@ const button=(n,label)=>walk(n).find(x=>x.type==='button'&&text(x)===label)
 const component=(n,name)=>walk(n).find(x=>x.type?.name===name)
 
 // Keep App and Thread hook slots independent so switching roots reuses the mounted Thread.
-export function fixture({blind=false,crewBlind=false,wrongRoot=false,wrongThread=false,failed=false}={}){
+export function fixture({blind=false,crewBlind=false,wrongRoot=false,wrongThread=false,failed=false,chat=[],tasks,files=[]}={}){
   let def,tab,sid=A,slots,i,effects
   let directory={...byId},hostId=A
   const window=new EventTarget(),appState=[],threadState=[]
   window.__ModuleLoader__={load:x=>def=x}
   const fetch=async path=>({ok:true,json:async()=>({
-    thread:failed?{}:{root:wrongThread?B:sid,messages:[],files:[],members:[],professional:{blind,roles:[],rows:[]}},
-    crew:{root:wrongRoot?'other':sid,blind:crewBlind,chat:[],members:[],plan:{},tasks:[{id:'T1',title:'内容-'+sid,state:'执行中'}]},
+    thread:failed?{}:{root:wrongThread?B:sid,messages:[],files,members:[],professional:{blind,roles:[],rows:[]}},
+    crew:{root:wrongRoot?'other':sid,blind:crewBlind,chat,members:[],plan:{},tasks:tasks??[{id:'T1',ownerId:'worker',title:'内容-'+sid,state:'执行中'}]},
     harness:{scope:'mixed',members:[],tasks:[]},
   })[path.split('/').pop()]})
   runInNewContext(bundle,{window,document:new EventTarget(),AbortSignal,clearTimeout,setTimeout:()=>0,fetch})
@@ -40,6 +40,89 @@ export function fixture({blind=false,crewBlind=false,wrongRoot=false,wrongThread
   }
   return {render,mount,update(entries,active=hostId){directory={...entries};hostId=active}}
 }
+
+test('员工档案只定位本群成员原文，异群同号不能指向其他成员',async()=>{
+  const chat=[{sid:'worker',root:B,id:'X',text:'异群记录'},{sid:'other',id:'X',text:'另一位成员'},{sid:'worker',id:'Y',text:'本群员工记录'}]
+  const {render}=fixture({chat})
+  await render().flush();button(render().tree,'成员').p.onClick()
+  const locate=()=>component(render().tree,'MemberPanel').p.onLocate
+  locate()('missing')
+  assert.match(text(render().tree),/未找到该成员可定位的原消息/)
+  locate()('worker')
+  assert.match(text(attr(render().tree,'data-located-original','Y')),/本群员工记录/)
+})
+
+test('历程成果定位只使用原消息引用，不把文件编号当消息号',async()=>{
+  const files=[{id:'F1',taskId:'T1',name:'报告',messageId:'M1'},{id:'F2',name:'附件',sourceMessageId:'M2'},{id:'F3',name:'无来源'}]
+  const chat=[{id:'F1',text:'无关消息'},{id:'M1',groupId:A,root:B,text:'异群同号'},{id:'M1',text:'报告原文'},{id:'M2',text:'附件原文'}]
+  const {render,mount}=fixture({files,chat})
+  await render().flush();button(render().tree,'成果').p.onClick()
+  const panel=component(render().tree,'HistoryDisclosure'),target={open:true},state=[]
+  mount(panel,state).p.onToggle({target,currentTarget:target})
+  const timeline=component(mount(panel,state),'WorkgroupTimeline')
+  assert.equal(timeline.p.messages.find(m=>m.id==='M1').text,'报告原文')
+  const tree=mount(timeline)
+  const links=walk(tree).filter(x=>x.type==='li'&&x.p?.className==='wgtl-item').map(x=>button(x,'定位')?.p?.['data-locate'])
+  assert.deepEqual(links,['M1','M2',undefined])
+  attr(tree,'data-locate','M1').p.onClick()
+  assert.match(text(attr(render().tree,'data-located-original','M1')),/报告原文/)
+})
+
+test('成果页按需挂载历程，收起释放，外群同号工单不影响本群',async()=>{
+  const tasks=Array.from({length:500},(_,i)=>({id:'T'+i,title:'本群'+i}))
+  tasks.push({id:'T0',title:'外群',groupId:B})
+  const {render,mount}=fixture({tasks})
+  await render().flush();button(render().tree,'成果').p.onClick()
+  const state=[],panel=()=>mount(component(render().tree,'HistoryDisclosure'),state)
+  const timeline=()=>component(panel(),'WorkgroupTimeline')
+  const toggle=open=>{const target={open};panel().p.onToggle({target,currentTarget:target})}
+  assert.ok(!timeline());toggle(true)
+  assert.equal(timeline().p.tasks.length,500)
+  assert.equal(timeline().p.tasks[0].title,'本群0')
+  panel().p.onToggle({target:{open:false},currentTarget:{open:true}})
+  assert.ok(timeline());toggle(false);assert.ok(!timeline())
+})
+
+test('工位直达折叠区的指定工单，区分 T9 和 T90，可回到全板',async()=>{
+  const tasks=['T90','T91','T92','T9'].map(id=>({id,state:'已交付',title:'样本-'+id}))
+  const {render,mount}=fixture({tasks})
+  await render().flush()
+  const ops=walk(render().tree).find(x=>x.p?.ops?.openTask).p.ops
+  assert.equal(ops.openTask('T99'),false)
+  assert.equal(ops.openTask('T9'),true)
+  const board=()=>mount(component(mount(component(render().tree,'ProjectFlow')),'TaskBoard'))
+  assert.match(text(board()),/样本-T9(?!\d)/)
+  assert.doesNotMatch(text(board()),/样本-T90/)
+  button(board(),'返回全部任务').p.onClick()
+  assert.match(text(board()),/样本-T90/)
+})
+
+test('群头与白板排除外群卡点、外群工单和外群恢复消息',async()=>{
+  const event={sid:'worker',kind:'block',taskId:'T1',text:'需确认',at:100}
+  for(const local of [false,true]){
+    const tasks=[{id:'T1',ownerId:'worker',state:'执行中',title:'本地'},{id:'T2',state:'待验收',roomId:B,title:'外部工单'}]
+    const chat=[{...event,id:'k',to:{groupId:local?A:B}},{...event,id:'p',kind:'progress',at:110,targetGroupId:B}]
+    const {render,mount}=fixture({tasks,chat});await render().flush()
+    const recap=button(render().tree,'本群复盘')
+    assert.equal(recap.p['data-pending'],local?1:undefined)
+    recap.p.onClick()
+    const board=mount(component(mount(component(render().tree,'ProjectFlow')),'TaskBoard'))
+    assert.doesNotMatch(text(board),/外部工单/)
+    assert.equal(!!button(board,'查看卡点原消息'),local)
+  }
+})
+
+test('卡点原消息只定位同一工单的最新阻塞，不跳到别人的报告',async()=>{
+  const event={sid:'worker',kind:'block',taskId:'T1',text:'缺少附件',id:'k',at:100}
+  const {render,mount}=fixture({chat:[event,{...event,id:'other',sid:'other',at:101}]})
+  await render().flush()
+  button(render().tree,'本群复盘').p.onClick()
+  const board=mount(component(mount(component(render().tree,'ProjectFlow')),'TaskBoard'))
+  button(board,'查看卡点原消息').p.onClick()
+  const next=render().tree
+  assert.equal(button(next,'会议室').p['aria-pressed'],true)
+  assert.match(text(attr(next,'data-located-original','k')),/缺少附件/)
+})
 
 test('群头直达现有流程白板，重复点击回顶并聚焦，不增页签',async()=>{
   const {render,mount}=fixture(),loading=render()

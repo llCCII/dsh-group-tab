@@ -82,7 +82,7 @@ test('time context follows real handshake; later input blocks dispatch',()=>{
  for(const kind of ['agent-message','user','unknown'])assert.equal(wakeConfirmed([...events,{type:'user/message',data:{id:'new',source:{kind}}}],'0'),false)
 })
 
-test('mock host: selected PPT role resolves to verified child, private load candidates, one transport and real ticket association',async t=>{
+for(const transfer of [false,true])test(transfer?'cold handoff preserves employee and avoids duplicate delivery':'mock host: selected PPT role resolves to verified child, private load candidates, one transport and real ticket association',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'dsh-staff-longterm-'))
  const old=process.env.DSH_WORKGROUP_STORE
  process.env.DSH_WORKGROUP_STORE=dir
@@ -102,7 +102,7 @@ test('mock host: selected PPT role resolves to verified child, private load cand
   if(name==='tools')return {get:(n,a)=>a===worker&&n==='skill'?{name:n}:undefined,getAll:a=>a===worker?[{name:'skill'}]:[]}
   if(name==='skills')return {list:async({scope})=>scope===worker?[{name:'dataset-health-audit',invocation:{modelInvocable:true}},{name:'disk-only',invocation:{modelInvocable:true}}]:[]}
  }, subagents:{
-  rootOf:a=>a===lead||a===worker?lead:null,
+  rootOf:a=>a===lead||a===worker||a?.id==='failed-launch'?lead:null,
   listDescendants:async()=>[{id:child,kind:'child',mode:'continuable',label:'PPT',activity:worker.activity}],
   sendMessage:async(from,to,[body])=>{assert.equal(from,lead);assert.equal(to,child);sent.push(body.text);return 'mock-msg-1'}
  }}
@@ -171,8 +171,16 @@ test('mock host: selected PPT role resolves to verified child, private load cand
    assert.equal((await status()).crewState,undefined,'revoked delivery must not be cached')
   const busy=await invoke({action:'workPlan',...next})
   assert.equal(busy.reuseChildId,null);assert.equal(busy.provisioningAllowed,false)
-  verified=true
-  assert.equal((await invoke({action:'workPlan',...next})).reuseChildId,child)
+   verified=true
+   const stale=agent('failed-launch')
+   const list=ctx.subagents.listDescendants
+   ctx.subagents.listDescendants=async()=>[...await list(),{id:stale.id,kind:'child',mode:'continuable',label:'old',activity:'inactive'}]
+   agents.set(stale.id,stale)
+   const oldWork={...work,requestId:'unlinked'}
+   await invoke({action:'workPlan',...oldWork})
+   assert.equal((await invoke({action:'workBind',...oldWork,childId:stale.id})).ok,true)
+   agents.delete(stale.id)
+   assert.equal((await invoke({action:'workPlan',...next})).reuseChildId,child)
   assert.equal((await invoke({action:'workBind',...next,childId:child})).parked,true)
   assert.equal(sent.length,1)
   ctx.subagents.sendMessage=async(from,to,[body])=>{
@@ -191,6 +199,52 @@ test('mock host: selected PPT role resolves to verified child, private load cand
   assert.equal(sent.length,3);assert.doesNotMatch(sent[1],/第二份/);assert.match(sent[2],/第二份/)
   agents.delete(child);worker.activity='inactive'
   const link={action:'workLink',...next,crewTaskId:'T2'}
+  if(transfer){
+    const job={...work,requestId:'transfer',taskId:resumed.row.dispatchId}
+    assert.equal((await invoke({...job,action:'workPlan',taskId:'dt_missing'})).ok,false)
+    worker.activity='running'
+    assert.equal((await invoke({...job,action:'workPlan'})).ok,false)
+    worker.activity='inactive'
+    assert.equal(sent.length,3)
+    assert.equal((await invoke({...job,action:'workPlan',taskId:undefined})).provisioningAllowed,false)
+    const before=ctx.get
+    let claimed=true
+    ctx.get=n=>n==='workgroupCrewEvidence'?{...before(n),unclaimed:(a,tag)=>a===lead&&tag===resumed.row.tag&&!claimed}:before(n)
+    assert.equal((await invoke({...job,action:'workPlan'})).ok,false)
+    claimed=false
+    const plan=await invoke({...job,action:'workPlan'})
+    assert.equal(plan.provisioningAllowed,true,JSON.stringify(plan))
+    agents.set(stale.id,stale)
+    assert.ok((await invoke({...job,action:'workBind',childId:stale.id})).ok)
+    ctx.subagents.sendMessage=async(from,to,[body])=>{assert.equal(to,stale.id);sent.push(body.text);return 'received'}
+    const send={...job,action:'delegate',requirement:'接续验收'}
+    claimed=true
+    assert.equal((await invoke(send)).ok,false)
+    claimed=false
+    assert.equal((await invoke({...send,taskId:undefined})).ok,false)
+    assert.equal(sent.length,3)
+    agents.delete(stale.id)
+    const wakeEvents=[]
+    stale.session.snapshotEvents=()=>wakeEvents
+    ctx.subagents.sendMessage=async(from,to,[body])=>{
+      assert.equal(to,stale.id)
+      if(!agents.has(to)){
+        assert.match(body.text,/握手/);agents.set(to,stale)
+        wakeEvents.push({seq:1,type:'user/message',data:{id:'wake2',source:{kind:'agent-message'}}})
+        return 'wake2'
+      }
+      sent.push(body.text);return 'received'
+    }
+    const ret=await invoke(send);assert.ok(ret.ok,JSON.stringify(ret))
+    assert.equal((await invoke(send)).replayed,true)
+    assert.equal(sent.length,4);assert.match(sent[3],/转交/)
+    assert.equal((await invoke({action:'status',taskId:job.taskId})).state,'ended')
+    agents.delete(stale.id)
+    const original=ctx.get
+    ctx.get=n=>n==='workgroupCrewEvidence'?{verifiedTicket:(a,id,c,tag)=>a===lead&&id==='T3'&&c===stale.id&&tag===ret.row.tag}:original(n)
+    assert.equal((await invoke({...job,action:'workLink',crewTaskId:'T2'})).ok,false)
+    assert.equal((await invoke({...job,action:'workLink',crewTaskId:'T3'})).ok,true);return
+  }
   assert.equal((await invoke(link)).ok,false)
   const get=ctx.get
   ctx.get=n=>n==='workgroupCrewEvidence'?{verifiedTicket:(a,id,c,tag)=>a===lead&&id==='T2'&&c===child&&tag===resumed.row.tag}:get(n)

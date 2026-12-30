@@ -16,7 +16,7 @@ test('首次异步同步后外部成员建议进入工作群，六栏可切换',
  def.factory(()=>React).apply({get:()=>({list:{getSnapshot:()=>({byId:{s:{id:'s',title:'样本'}}})}}),plugin:x=>x.apply({effect:f=>f(),betterSidebar:sidebar})})
  const app=tab.component({sessionId:'s'}),thread=app.type(app.p).children.at(-1);state.length=effects.length=0
  const render=()=>{i=0;return thread.type(thread.p)}
- const scene=()=>{ const main=render().children.at(-1);return main.children.find(c=>c?.p?.snapshot&&c.p.page) }
+ const scene=()=>{ const main=render().children.find(c=>c?.p?.className==='wg-stage');return main.children.find(c=>c?.p?.snapshot&&c.p.page) }
  const crew=data.crew;data.crew=null
  let reload;sandbox.setTimeout=fn=>{reload=fn;return 0}
  assert.match(JSON.stringify(render()),/正在同步群状态/)
@@ -27,6 +27,17 @@ test('首次异步同步后外部成员建议进入工作群，六栏可切换',
  ready.p.ops.openChat();assert.equal(scene().p.page,'会议室')
  render().children[1].children[0].p.onClick();assert.equal(scene().type,first.type);assert.equal(scene().p.page,'工位')
  for(const button of render().children[1].children){button.p.onClick();const tree=render();if(button.children[0]==='成员')assert.match(JSON.stringify(tree),/样本建议/)}
+ render().children[1].children[0].p.onClick()
+ crew.experiment={phase:'验证 RMSE',step:3,total:5,state:'running',at:Date.now(),pending:['测试集'],series:[[1,0],[null,null],[0.5,0.8]]}
+ win.dispatchEvent(new Event('focus'));await reload()
+ assert.equal(scene().p.snapshot.experiment,undefined)
+ const strip=render().children.at(-1);assert.match(JSON.stringify(strip),/指标详情/);strip.p.onClick()
+ const results=JSON.stringify(render());assert.match(results,/成果视图.*RMSE 趋势.*R² 趋势.*测试集.*成果文件/);assert.doesNotMatch(results,/"type":"line"/)
+ crew.experiments=[{...crew.experiment,state:'failed',runId:'baseline'}]
+ crew.experiment={...crew.experiment,state:'done',runId:'early',keys:['loss','r2','val_loss'],steps:[1,3],series:[[1,null,0.9],[0.3,null,0.4]]}
+ win.dispatchEvent(new Event('focus'));await reload()
+ assert.match(JSON.stringify(render()),/提前结束.*val_loss 趋势.*Step 3.*历史实验.*baseline.*失败/)
+ data.thread.professional={roles:[],rows:[],blind:true};crew.blind=true;win.dispatchEvent(new Event('focus'));await reload();assert.doesNotMatch(JSON.stringify(render()),/RMSE 趋势/)
  for(const off of cleanups)if(typeof off==='function')off()
 })
 test('三档消息密度不折叠告警、直接消息、交付卡或用户指令',()=>{

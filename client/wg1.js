@@ -427,6 +427,21 @@ export function teaState(state,member,at,now,open){
   if(member.live||open||!['idle','resting'].includes(state))return state==='resting'?'idle':state
   return Number.isSafeInteger(at)&&at>=0&&now-at>=TEA_IDLE_MS?'resting':'idle'
 }
+export function modelSeats(people,activity,blind){
+  if(blind)return people
+  const groups=new Map()
+  for(const {id} of people){
+    const key=activity.get(id)?.modelName?.toLowerCase()
+    if(!key||key==='未知')continue
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(id)
+  }
+  for(const ids of groups.values())ids.sort()
+  return people.map(p=>{
+    const m=activity.get(p.id),ids=groups.get(m?.modelName?.toLowerCase())
+    return ids?{...p,modelName:m.modelName,modelNumber:ids.length>1?String(ids.indexOf(p.id)+1).padStart(2,'0'):'',taskHint:m.modelTask||''}:p
+  })
+}
 export function placeOfficeMembers(members){
   const claimed=new Set(), extras=[]
   const result=members.map((m,i)=>{
@@ -525,9 +540,21 @@ export function projector(root,core){
       if(!finished.has(t.state)){openOwners.add(t.ownerId);continue}
       if(!['已验收','已交付','completed','delivered'].includes(t.state))continue
       const stamp=time(t.updatedAt)
-      if(stamp!=null)completed.set(t.ownerId,Math.max(stamp,completed.get(t.ownerId)??0))
+      completed.set(t.ownerId,Math.max(stamp??-1,completed.get(t.ownerId)??-1))
     }
-    const people=next.members.map(person=>{
+    // Fold only idle duplicates in the visual layer. Keep ticket owners and concurrent live sessions addressable.
+    const desks=new Map()
+    for(const person of next.members){
+      const m=activity.get(person.id)
+      if(!m?.employeeId||m.sid===root||m.supervisorSid||s.blind)continue
+      const priority=m.live||openOwners.has(m.sid)?2:1
+      const prev=desks.get(m.employeeId)
+      if(!prev||priority>prev.priority)desks.set(m.employeeId,{priority,id:m.sid})
+    }
+    const people=next.members.filter(({id})=>{
+      const m=activity.get(id),winner=desks.get(m?.employeeId)
+      return !winner||id===root||m.supervisorSid||m.live||openOwners.has(id)||winner.id===id
+    }).map(person=>{
       const m=activity.get(person.id)
       if(!m)return person
       const visual=m.employeeId===EMPLOYEE_LEAD_PPT?{...person,benchPriority:1}:person
@@ -558,7 +585,9 @@ export function projector(root,core){
         const until=latest.at+(typing?90000:8500)
         if(now<until)signal={id:latest.id,until,typing:!!typing,text:own?latest.text.slice(0,16):typing?'正在回复':'收到消息'}
       }
-      return {...visual,state,progress,signal,teaAt,workTime:s.blind?null:m.workTime,reason:state==='blocked'?m.reason||person.reason:person.reason}
+      const finishedWork=stamp>=0||completed.has(m.sid)||['已完成','已交付','已收工'].includes(m.state)
+      const officeDone=m.sid!==root&&!m.live&&!open&&finishedWork&&['idle','resting'].includes(state)
+      return {...visual,state,progress,signal,teaAt,officeDone,workTime:s.blind?null:m.workTime,reason:state==='blocked'?m.reason||person.reason:person.reason}
     })
     const live=new Set(fresh.filter(e=>!e.replay).map(e=>e.payload.messageId||e.actorId))
     const effects=next.effects.filter(e=>live.has(e.refId)&&e.at>=now-6000&&!last?.effects.some(x=>x.id===e.id)&&
@@ -609,7 +638,8 @@ export function projector(root,core){
     messages.sort(byTime)
     const coordinatedDiscussion=s.coordinatedDiscussion===true
     const topics=coordinatedDiscussion?list(s.topics).filter(t=>local(t,root)&&visible.has(t.id)):[]
-    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:people,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
+    const numbered=modelSeats(people,activity,s.blind)
+    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:numbered,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
   }
 }
 
@@ -637,7 +667,8 @@ export function createRoom(R,core,scene,paint){
     const office=page==='工位'
     const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
     const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
-    const sceneView=office?{...view,members:placeOfficeMembers(view.members).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
+    // One delivered ticket must not trigger the whole team's finale.
+    const sceneView=office?{...view,members:placeOfficeMembers(view.members.filter(m=>!m.officeDone)).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>!['bubble','arrive','leave','celebrate','recall'].includes(e.type))}:view
     return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
       ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }

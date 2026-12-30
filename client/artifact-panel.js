@@ -583,7 +583,7 @@ export function createArtifactPanel(React) {
     children.push(h('style', { key: 'wgap-style' }, ARTIFACT_CSS));
 
     children.push(h('header', { key: 'wgap-head', className: 'wgap-head' },
-      h('h2', { className: 'wgap-title' }, '成果视图'),
+      h('h2', { className: 'wgap-title' }, props.fileHeading || '成果视图'),
       h('p', { className: 'wgap-sub' }, '已展示不等于验收通过；版本号只标识当前文件，不代表历史副本。'),
       delivered.length&&delivered.length<validEntries.length?h('button',{type:'button',onClick:()=>setShowAll(v=>!v)},showAll?'只看已展示或最终成果 · '+delivered.length:'查看全部记录 · '+validEntries.length):null,
     ));
