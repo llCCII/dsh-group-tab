@@ -4,6 +4,11 @@ import {projector,wgActions} from '../client/wg1.js'
 import * as core from '../client/ds-core/index.mjs'
 import {computeLayout} from '../client/dumate-scene/src/layout.mjs'
 import {paint} from '../client/office.js'
+test('同员工休眠工位折叠，保留同名异人和活跃并发',()=>{
+ const update=projector('A',core)
+ const run=(n)=>update({...s,chat:[],tasks:[],members:members.slice(1,4).map((m,i)=>({...m,name:'pp小t',employeeId:i===2?'other':'dsh-default-08',live:i<2&&i>=2-n}))},120+n).members.map(m=>m.id).filter(id=>id!=='A').sort()
+ assert.equal(run(0).length,2);assert.deepEqual(run(1),['p1','p2']);assert.equal(run(2).length,3)
+})
 import {createScene} from '../client/dumate-scene/index.mjs'
 import {progressOf} from '../client/dumate-scene/src/scene.mjs'
 test('live members have independent progress, blocked and idle states; messages stay attributed',()=>{
@@ -32,7 +37,8 @@ test('one warm canvas, real scene controls and file rail outside people',()=>{
   assert.ok(wideBoard)
   const captions=nodes.filter(n=>n.type==='li').map(n=>n.children[0])
   assert.deepEqual(captions,['检查','复核'])
-  assert.ok(!labels.includes('检查')&&!labels.includes('复核')&&!labels.includes('+1'))
+  assert.ok(labels.includes('检查')&&labels.includes('复核')&&!labels.includes('见上方任务清单'))
+  assert.equal(wideBoard.style.clipPath,'inset(50%)')
   assert.ok(parseFloat(board.style.left)>40 && parseFloat(board.style.top)+parseFloat(board.style.height)<parseFloat(table.style.top))
   assert.ok(!nodes.some(n=>n.key==='hot-proj'))
   board.onClick();table.onClick();assert.deepEqual(clicks,['board','openChat'])

@@ -77,15 +77,15 @@ export function paint(c,H,actors,slots,t,selected,tasks,studio){
     }
     r(0,0,3,360,ink);r(357,0,3,360,ink);r(0,357,360,3,ink)
     windowAt(10);windowAt(76)
-    box(150,6,158,35,'#99583d');box(152,8,154,31,cream)
+    box(150,3,200,40,'#99583d');box(152,5,196,36,cream)
     const lines=tasks.length?tasks.slice(0,3):['暂无进行中的任务']
-    if(lines.length===1){
-      r(154,10,150,12,'#245653');text('当前任务',229,20,cream,10)
-      text(lines[0],229,35,ink,10,146)
-    }else{
-      r(154,10,39,27,'#245653');text('当前任务',173,27,cream,9,37)
-      lines.forEach((line,i)=>text(line,249,lines.length===2?19+14*i:17+10*i,ink,9,108))
-    }
+    r(154,7,28,32,'#245653');text('当前任务',168,20,cream,8,27);text(String(tasks.length)+' 项',168,33,mint,9,26)
+    lines.forEach((line,i)=>{
+      const chars=Array.from(String(line).replace(/\s+/g,' ').trim())
+      const label=chars.length>17?chars.slice(0,9).join('')+'…'+chars.slice(-6).join(''):chars.join('')
+      r(186,21+(2*i-lines.length+1)*6,3,3,i?'#bf8543':'#148267')
+      text(label,267,26+(2*i-lines.length+1)*6,ink,10,153)
+    })
     box(153,47,195,47,'#476d7d');for(const x of [174,212,250,288,326])for(const y of [45,80])box(x-7,y,15,15,'#67b1ad')
     table(162,55,177,24);for(const x of [174,212,288,326]){box(x-6,61,13,10,cream);r(x-4,64,8,1,'#69828b');r(x-4,67,5,1,'#69828b')}
     sign('会议室',250,60,46);plant(154,95);plant(346,95)
@@ -100,6 +100,23 @@ export function paint(c,H,actors,slots,t,selected,tasks,studio){
         const h=13+(i*3+j)%5*2,x=292+i*7+(i>3?3:0)
         box(x,base-h,7,h,['#69b7ac','#e38c6e','#e8c282','#8897bc'][(i+j)%4]);r(x+2,base-5,3,1,cream)
       }
+    }
+    const run=studio.experiment
+    if(run){
+      box(286,139,63,103,'#142e3c')
+      const status={running:'运行',failed:'失败',done:'完成',stale:'停更'}[run.state]
+      text(`${status} ${run.step}/${run.total}`,317,150,run.state==='running'?mint:gold,9,57)
+      r(290,154,54,2,'#395365');r(290,154,Math.round(54*run.step/run.total),2,mint)
+      ;[run.phase?.includes('RMSE')?'RMSE':'Loss','R²'].forEach((name,k)=>{
+        const a=run.series.map(row=>row[k]),v=a.at(-1),old=a.at(-2),y=167+k*31
+        const delta=Number.isFinite(v)&&Number.isFinite(old)?v===old?'→':v>old?'↑':'↓':''
+        const color=k?gold:mint
+        text(name+' '+(Number.isFinite(v)?Number(v.toPrecision(4)):'—')+delta,317,y,color,9,56)
+        const nums=a.filter(Number.isFinite),lo=Math.min(...nums),hi=Math.max(...nums)
+        a.forEach((n,i)=>{if(Number.isFinite(n))r(291+52*i/Math.max(1,a.length-1),y+16-(hi===lo?6:12*(n-lo)/(hi-lo)),2,2,color)})
+      })
+      text(Array.from(run.phase||'实验').slice(0,6).join(''),317,228,cream,9,56)
+      text('剩余 '+(run.total-run.step),317,238,gold,9,56)
     }
     table(284,246,67,16);text('复审收件盘',317,257,ink,9)
     rug(7,121,268,66,'#537479','#31545f');rug(7,202,268,66,'#537479','#31545f')
@@ -321,7 +338,7 @@ export function createOffice(R){
   return h('div',{style:{minHeight:0,flex:1,overflow:'hidden'}},h('dialog',{ref:dialog,open:true,onClose:e=>{e.currentTarget.open=true;L(false)},onKeyDown:e=>{if(e.key==='Escape'&&mode){e.preventDefault();if(!pending)M('')}},style:{position:large?'fixed':'relative',margin:large?'auto':0,border:'none',padding:0,width:large?'94vw':'100%',height:large?'92vh':'100%',maxWidth:'none',maxHeight:'none',background:'repeating-linear-gradient(45deg,#162339 0 14px,#192940 14px 28px)'}},
 
 
-     h('div',{ref:frame,style:{overflow:'auto',height:'100%',display:'grid',gridTemplateColumns:'100%',alignItems:'center'},onWheel:()=>{if(follow)B(false)},onPointerDown:e=>{drag.current=[e.clientX,e.clientY,e.currentTarget.scrollLeft,e.currentTarget.scrollTop];e.currentTarget.setPointerCapture(e.pointerId)},onPointerMove:e=>{if(!drag.current)return;const [x,y,l,t]=drag.current;if(Math.hypot(e.clientX-x,e.clientY-y)>4){drag.current[4]=true;B(false);e.currentTarget.scrollLeft=l+x-e.clientX;e.currentTarget.scrollTop=t+y-e.clientY}},onPointerCancel:()=>drag.current=null,onPointerUp:e=>{if(drag.current&&!drag.current[4])hit(e);drag.current=null}},
+     h('div',{ref:frame,style:{overflow:'auto',scrollbarGutter:'stable',height:'100%',display:'grid',gridTemplateColumns:'100%',alignItems:'center'},onWheel:()=>{if(follow)B(false)},onPointerDown:e=>{drag.current=[e.clientX,e.clientY,e.currentTarget.scrollLeft,e.currentTarget.scrollTop];e.currentTarget.setPointerCapture(e.pointerId)},onPointerMove:e=>{if(!drag.current)return;const [x,y,l,t]=drag.current;if(Math.hypot(e.clientX-x,e.clientY-y)>4){drag.current[4]=true;B(false);e.currentTarget.scrollLeft=l+x-e.clientX;e.currentTarget.scrollTop=t+y-e.clientY}},onPointerCancel:()=>drag.current=null,onPointerUp:e=>{if(drag.current&&!drag.current[4])hit(e);drag.current=null}},
       h('div',{style:{position:'relative',margin:'auto',width:zoom*100+'%',maxWidth:large?`${zoom*97*W/H}vh`:'none',minWidth:0}},
        h('canvas',{ref:canvas,width:W*3,height:H*3,'aria-label':'工位地图',style:{display:'block',width:'100%',touchAction:'none',cursor:'pointer'}}),
        ...[['会议桌 · 会议室',()=>view('会议室')],['当前任务',()=>select(root,'board')],['成果柜',()=>view('成果')],['复审',()=>select(root,'review')],['邀请入群',()=>select(root,'hire')],...team.map(m=>[m.label,()=>select(m.sid)])].map(([label,act],i)=>h('button',{key:i,type:'button',onClick:act,style:{position:'absolute',top:0,left:0,opacity:0,pointerEvents:'none'},onFocus:e=>{e.currentTarget.style.opacity=1;e.currentTarget.style.zIndex=1},onBlur:e=>{e.currentTarget.style.opacity=0;e.currentTarget.style.zIndex=0}},label)))),

@@ -466,6 +466,21 @@ function teaState(state,member,at,now,open){
   if(member.live||open||!['idle','resting'].includes(state))return state==='resting'?'idle':state
   return Number.isSafeInteger(at)&&at>=0&&now-at>=TEA_IDLE_MS?'resting':'idle'
 }
+function modelSeats(people,activity,blind){
+  if(blind)return people
+  const groups=new Map()
+  for(const {id} of people){
+    const key=activity.get(id)?.modelName?.toLowerCase()
+    if(!key||key==='未知')continue
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(id)
+  }
+  for(const ids of groups.values())ids.sort()
+  return people.map(p=>{
+    const m=activity.get(p.id),ids=groups.get(m?.modelName?.toLowerCase())
+    return ids?{...p,modelName:m.modelName,modelNumber:ids.length>1?String(ids.indexOf(p.id)+1).padStart(2,'0'):'',taskHint:m.modelTask||''}:p
+  })
+}
 function placeOfficeMembers(members){
   const claimed=new Set(), extras=[]
   const result=members.map((m,i)=>{
@@ -566,7 +581,19 @@ function projector(root,core){
       const stamp=time(t.updatedAt)
       if(stamp!=null)completed.set(t.ownerId,Math.max(stamp,completed.get(t.ownerId)??0))
     }
-    const people=next.members.map(person=>{
+    // Fold only idle duplicates in the visual layer. Keep ticket owners and concurrent live sessions addressable.
+    const desks=new Map()
+    for(const person of next.members){
+      const m=activity.get(person.id)
+      if(!m?.employeeId||m.sid===root||m.supervisorSid||s.blind)continue
+      const priority=m.live||openOwners.has(m.sid)?2:1
+      const prev=desks.get(m.employeeId)
+      if(!prev||priority>prev.priority)desks.set(m.employeeId,{priority,id:m.sid})
+    }
+    const people=next.members.filter(({id})=>{
+      const m=activity.get(id),winner=desks.get(m?.employeeId)
+      return !winner||id===root||m.supervisorSid||m.live||openOwners.has(id)||winner.id===id
+    }).map(person=>{
       const m=activity.get(person.id)
       if(!m)return person
       const visual=m.employeeId===EMPLOYEE_LEAD_PPT?{...person,benchPriority:1}:person
@@ -648,7 +675,8 @@ function projector(root,core){
     messages.sort(byTime)
     const coordinatedDiscussion=s.coordinatedDiscussion===true
     const topics=coordinatedDiscussion?list(s.topics).filter(t=>local(t,root)&&visible.has(t.id)):[]
-    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:people,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
+    const numbered=modelSeats(people,activity,s.blind)
+    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:numbered,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
   }
 }
 
@@ -677,7 +705,7 @@ function createRoom(R,core,scene,paint){
     const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
     const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
     const sceneView=office?{...view,members:placeOfficeMembers(view.members).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>e.type!=='bubble')}:view
-    return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
+    return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],experiment:snapshot.blind?null:snapshot.experiment,focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
       ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }
 }
@@ -725,7 +753,7 @@ function wgActions(root,current,ops){
   }
 }
 
-return Object.freeze({taskSummary,officeTaskTitle,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,createOfficeEncounters,TEA_IDLE_MS,teaState,placeOfficeMembers,projector,createRoom,wgActions})})(),
+return Object.freeze({taskSummary,officeTaskTitle,workBrief,handoffs,memberSupervisor,staffingView,currentWork,createWG1,createOfficeEncounters,TEA_IDLE_MS,teaState,modelSeats,placeOfficeMembers,projector,createRoom,wgActions})})(),
 office:(()=>{
 'use strict';
 // Display only. Keep original evidence on the source record.
@@ -842,15 +870,15 @@ function paint(c,H,actors,slots,t,selected,tasks,studio){
     }
     r(0,0,3,360,ink);r(357,0,3,360,ink);r(0,357,360,3,ink)
     windowAt(10);windowAt(76)
-    box(150,6,158,35,'#99583d');box(152,8,154,31,cream)
+    box(150,3,200,40,'#99583d');box(152,5,196,36,cream)
     const lines=tasks.length?tasks.slice(0,3):['暂无进行中的任务']
-    if(lines.length===1){
-      r(154,10,150,12,'#245653');text('当前任务',229,20,cream,10)
-      text(lines[0],229,35,ink,10,146)
-    }else{
-      r(154,10,39,27,'#245653');text('当前任务',173,27,cream,9,37)
-      lines.forEach((line,i)=>text(line,249,lines.length===2?19+14*i:17+10*i,ink,9,108))
-    }
+    r(154,7,28,32,'#245653');text('当前任务',168,20,cream,8,27);text(String(tasks.length)+' 项',168,33,mint,9,26)
+    lines.forEach((line,i)=>{
+      const chars=Array.from(String(line).replace(/\s+/g,' ').trim())
+      const label=chars.length>17?chars.slice(0,9).join('')+'…'+chars.slice(-6).join(''):chars.join('')
+      r(186,21+(2*i-lines.length+1)*6,3,3,i?'#bf8543':'#148267')
+      text(label,267,26+(2*i-lines.length+1)*6,ink,10,153)
+    })
     box(153,47,195,47,'#476d7d');for(const x of [174,212,250,288,326])for(const y of [45,80])box(x-7,y,15,15,'#67b1ad')
     table(162,55,177,24);for(const x of [174,212,288,326]){box(x-6,61,13,10,cream);r(x-4,64,8,1,'#69828b');r(x-4,67,5,1,'#69828b')}
     sign('会议室',250,60,46);plant(154,95);plant(346,95)
@@ -865,6 +893,23 @@ function paint(c,H,actors,slots,t,selected,tasks,studio){
         const h=13+(i*3+j)%5*2,x=292+i*7+(i>3?3:0)
         box(x,base-h,7,h,['#69b7ac','#e38c6e','#e8c282','#8897bc'][(i+j)%4]);r(x+2,base-5,3,1,cream)
       }
+    }
+    const run=studio.experiment
+    if(run){
+      box(286,139,63,103,'#142e3c')
+      const status={running:'运行',failed:'失败',done:'完成',stale:'停更'}[run.state]
+      text(`${status} ${run.step}/${run.total}`,317,150,run.state==='running'?mint:gold,9,57)
+      r(290,154,54,2,'#395365');r(290,154,Math.round(54*run.step/run.total),2,mint)
+      ;[run.phase?.includes('RMSE')?'RMSE':'Loss','R²'].forEach((name,k)=>{
+        const a=run.series.map(row=>row[k]),v=a.at(-1),old=a.at(-2),y=167+k*31
+        const delta=Number.isFinite(v)&&Number.isFinite(old)?v===old?'→':v>old?'↑':'↓':''
+        const color=k?gold:mint
+        text(name+' '+(Number.isFinite(v)?Number(v.toPrecision(4)):'—')+delta,317,y,color,9,56)
+        const nums=a.filter(Number.isFinite),lo=Math.min(...nums),hi=Math.max(...nums)
+        a.forEach((n,i)=>{if(Number.isFinite(n))r(291+52*i/Math.max(1,a.length-1),y+16-(hi===lo?6:12*(n-lo)/(hi-lo)),2,2,color)})
+      })
+      text(Array.from(run.phase||'实验').slice(0,6).join(''),317,228,cream,9,56)
+      text('剩余 '+(run.total-run.step),317,238,gold,9,56)
     }
     table(284,246,67,16);text('复审收件盘',317,257,ink,9)
     rug(7,121,268,66,'#537479','#31545f');rug(7,202,268,66,'#537479','#31545f')
@@ -1086,7 +1131,7 @@ function createOffice(R){
   return h('div',{style:{minHeight:0,flex:1,overflow:'hidden'}},h('dialog',{ref:dialog,open:true,onClose:e=>{e.currentTarget.open=true;L(false)},onKeyDown:e=>{if(e.key==='Escape'&&mode){e.preventDefault();if(!pending)M('')}},style:{position:large?'fixed':'relative',margin:large?'auto':0,border:'none',padding:0,width:large?'94vw':'100%',height:large?'92vh':'100%',maxWidth:'none',maxHeight:'none',background:'repeating-linear-gradient(45deg,#162339 0 14px,#192940 14px 28px)'}},
 
 
-     h('div',{ref:frame,style:{overflow:'auto',height:'100%',display:'grid',gridTemplateColumns:'100%',alignItems:'center'},onWheel:()=>{if(follow)B(false)},onPointerDown:e=>{drag.current=[e.clientX,e.clientY,e.currentTarget.scrollLeft,e.currentTarget.scrollTop];e.currentTarget.setPointerCapture(e.pointerId)},onPointerMove:e=>{if(!drag.current)return;const [x,y,l,t]=drag.current;if(Math.hypot(e.clientX-x,e.clientY-y)>4){drag.current[4]=true;B(false);e.currentTarget.scrollLeft=l+x-e.clientX;e.currentTarget.scrollTop=t+y-e.clientY}},onPointerCancel:()=>drag.current=null,onPointerUp:e=>{if(drag.current&&!drag.current[4])hit(e);drag.current=null}},
+     h('div',{ref:frame,style:{overflow:'auto',scrollbarGutter:'stable',height:'100%',display:'grid',gridTemplateColumns:'100%',alignItems:'center'},onWheel:()=>{if(follow)B(false)},onPointerDown:e=>{drag.current=[e.clientX,e.clientY,e.currentTarget.scrollLeft,e.currentTarget.scrollTop];e.currentTarget.setPointerCapture(e.pointerId)},onPointerMove:e=>{if(!drag.current)return;const [x,y,l,t]=drag.current;if(Math.hypot(e.clientX-x,e.clientY-y)>4){drag.current[4]=true;B(false);e.currentTarget.scrollLeft=l+x-e.clientX;e.currentTarget.scrollTop=t+y-e.clientY}},onPointerCancel:()=>drag.current=null,onPointerUp:e=>{if(drag.current&&!drag.current[4])hit(e);drag.current=null}},
       h('div',{style:{position:'relative',margin:'auto',width:zoom*100+'%',maxWidth:large?`${zoom*97*W/H}vh`:'none',minWidth:0}},
        h('canvas',{ref:canvas,width:W*3,height:H*3,'aria-label':'工位地图',style:{display:'block',width:'100%',touchAction:'none',cursor:'pointer'}}),
        ...[['会议桌 · 会议室',()=>view('会议室')],['当前任务',()=>select(root,'board')],['成果柜',()=>view('成果')],['复审',()=>select(root,'review')],['邀请入群',()=>select(root,'hire')],...team.map(m=>[m.label,()=>select(m.sid)])].map(([label,act],i)=>h('button',{key:i,type:'button',onClick:act,style:{position:'absolute',top:0,left:0,opacity:0,pointerEvents:'none'},onFocus:e=>{e.currentTarget.style.opacity=1;e.currentTarget.style.zIndex=1},onBlur:e=>{e.currentTarget.style.opacity=0;e.currentTarget.style.zIndex=0}},label)))),
@@ -2616,7 +2661,7 @@ timeline:(()=>{
 //   onLocate  : (ref) => void     点击「定位」时回调原消息 ref（缺失则为不可用的禁用按钮）
 //
 // 设计约束：
-//   * 传入数据应已按群过滤；本组件仍按 groupOf()/to 显式群号剔除异群，绝不靠 sid 跨群认人。
+//   * 传入数据应已按群过滤；本组件仍按显式群号剔除异群，绝不靠 sid 跨群认人。
 //   * 缺失一律显式表达为「未知 / 无记录」，不臆造状态。
 //   * 折叠用原生 <details>/<summary>（原生键盘可用），定位用原生 <button>（Enter/Space 触发 click），
 //     因此键盘可达且无需内部状态。
@@ -2669,14 +2714,16 @@ function firstNum(...vals) {
   return null;
 }
 
-function groupOf(x) {
-  if (!x || typeof x !== 'object') return null;
-  for (const k of GROUP_KEYS) { if (x[k] != null && x[k] !== '') return String(x[k]); }
-  return null;
+function foreignGroup(x, gid) {
+  return GROUP_KEYS.some(k => x[k] != null && x[k] !== '' && String(x[k]) !== gid);
 }
 
 function taskIdOf(t) { return first(t && t.id, t && t.taskId); }
-function refOf(m) { return first(m && m.ref, m && m.id); }
+function refOf(m) { return first(m?.id, m?.messageId, m?.msgId, m?.ref); }
+function artifactMessageRef(a) {
+  const ref = first(a?.messageId, a?.messageRef, a?.msgId, a?.ref, a?.sourceMessageId);
+  return ref == null ? null : String(ref);
+}
 function authorOf(m) { return first(m && m.sid, m && m.from, m && m.author); }
 
 // 显式异群判定：只在条目自带群号（或显式目标群）且与 groupId 不符时剔除。
@@ -2684,15 +2731,13 @@ function authorOf(m) { return first(m && m.sid, m && m.from, m && m.author); }
 function isExplicitForeign(item, groupId) {
   if (!item || typeof item !== 'object') return false;
   const gid = text(groupId);
-  const g = groupOf(item);
-  if (g != null && g !== gid) return true;
+  if (foreignGroup(item, gid)) return true;
   for (const k of TARGET_GROUP_KEYS) {
     if (item[k] != null && item[k] !== '' && text(item[k]) !== gid) return true;
   }
   const to = item.to;
   if (to && typeof to === 'object' && !Array.isArray(to)) {
-    const tg = groupOf(to);
-    if (tg != null && tg !== gid) return true;
+    if (foreignGroup(to, gid)) return true;
   }
   return false;
 }
@@ -2824,12 +2869,10 @@ function buildFold(id, task, msgs, artifacts) {
   const failures = events.filter((e) => e.kind === 'block').map((e) => ({ at: e.at, text: e.text || '（无说明）', sid: e.sid, ref: e.ref }));
   const reworks = events.filter((e) => e.kind === 'rework').map((e) => ({ at: e.at, text: e.text || '（无说明）', sid: e.sid, ref: e.ref }));
 
-  const foldArtifacts = artifacts
-    .filter((a) => text(first(a.taskId, a.task)) === text(id))
-    .map((a) => ({
+  const foldArtifacts = artifacts.map((a) => ({
       name: text(first(a.name, a.path)) || '未命名',
       version: text(a.version) || null,
-      ref: refOf(a),
+      ref: artifactMessageRef(a),
     }));
 
   return {
@@ -2881,17 +2924,14 @@ function buildTimelineModel(input) {
     pushMultimap(msgByTask, key, m);
   }
 
-  const folds = taskOrder.map((id) => buildFold(id, taskMap.get(id).raw, msgByTask.get(id) || [], artsIn));
-
-  // 未挂到任何任务上的成果，单独归到「其他成果」，不丢弃。
-  const usedArtifactIds = new Set();
-  for (const id of taskOrder) {
-    for (const a of artsIn) { if (text(first(a.taskId, a.task)) === text(id)) usedArtifactIds.add(a); }
+  // 消息可能补充历史工单，待任务集合完整后再一次性分配成果。
+  const artsByTask = new Map(), looseArtifacts = [];
+  for (const a of artsIn) {
+    const key = text(first(a.taskId, a.task));
+    if (taskMap.has(key)) pushMultimap(artsByTask, key, a);
+    else looseArtifacts.push(a);
   }
-  const looseArtifacts = artsIn.filter((a) => {
-    const tid = first(a.taskId, a.task);
-    return !(tid != null && taskMap.has(text(tid)));
-  });
+  const folds = taskOrder.map((id) => buildFold(id, taskMap.get(id).raw, msgByTask.get(id) || [], artsByTask.get(id) || []));
 
   const sortedOrphans = orphans.slice().sort((a, b) => {
     const x = firstNum(a.at, a.time, a.ts); const y = firstNum(b.at, b.time, b.ts);
@@ -3060,7 +3100,7 @@ function createTimeline(React) {
       }
       if (looseArtifacts && looseArtifacts.length) {
         nodes.push(artifactList('其他成果', looseArtifacts.map(function (a) {
-          return { name: text(first(a.name, a.path)) || '未命名', version: text(a.version) || null, ref: refOf(a) };
+          return { name: text(first(a.name, a.path)) || '未命名', version: text(a.version) || null, ref: artifactMessageRef(a) };
         }), 'loose-art'));
       }
       return h('article', { key: 'orphans', className: 'wgtl-task wgtl-orphans' },
@@ -3093,7 +3133,7 @@ function createTimeline(React) {
 
 
 
-return Object.freeze({TASK_STATE_LABEL,isExplicitForeign,formatDuration,describeState,buildTimelineModel,createTimeline,createTimeline,default:createTimeline})})(),
+return Object.freeze({TASK_STATE_LABEL,artifactMessageRef,isExplicitForeign,formatDuration,describeState,buildTimelineModel,createTimeline,createTimeline,default:createTimeline})})(),
 memberPanel:(()=>{
 'use strict';
 // client/member-panel.js
@@ -5753,53 +5793,109 @@ function group(t){
   return ['已交付','已关闭','已取消'].includes(t.state)?3:2
 }
 function stuck(t){return ['卡住','阻塞'].includes(t.state)||t.state==='执行中'&&(t.recovery||t.blocked)}
-function boardRows(crew,sid){
-  if(!sid||!crew||crew.blind||crew.root!=null&&crew.root!==sid||!Array.isArray(crew.tasks))return []
+function activeBlocks(crew,sid,rows){
+  const blocks=new Map(),resumed=new Map(),owners=new Map()
+  if(!Array.isArray(crew.chat))return blocks
+  for(const t of rows.values())owners.set(t.ownerId,owners.has(t.ownerId)?null:t.id)
+  for(const e of crew.chat){
+    if(!e?.sid||!Number.isFinite(e.at)||[e.root,e.groupId].some(k=>k!=null&&k!==sid))continue
+    const id=e.taskId||owners.get(e.sid),t=rows.get(id)
+    if(!t||t.ownerId!==e.sid||!['执行中','卡住','阻塞'].includes(t.state)||e.at<(t.startedAt||0))continue
+    if(e.kind==='block'&&e.taskId&&(!blocks.has(id)||blocks.get(id).at<=e.at))blocks.set(id,e)
+    if(['progress','done','claim'].includes(e.kind))resumed.set(id,Math.max(resumed.get(id)??0,e.at))
+  }
+  for(const [id,e] of blocks)if(resumed.get(id)>e.at)blocks.delete(id)
+  return blocks
+}
+function scopedRows(crew,sid){
   const rows=new Map()
+  if(!sid||!crew||crew.blind||crew.root!=null&&crew.root!==sid||!Array.isArray(crew.tasks))return rows
   for(const t of crew.tasks)if(t?.id&&[t.root,t.groupId].every(k=>k==null||k===sid))rows.set(t.id,t)
+  if(rows.size)for(const [id,event] of activeBlocks(crew,sid,rows)){
+    const t=rows.get(id)
+    rows.set(id,{...t,blocked:t.blocked||event.text||true,blockEvent:event})
+  }
+  return rows
+}
+function boardRows(crew,sid){
+  const rows=scopedRows(crew,sid)
   const rank=t=>stuck(t)?-1:group(t)
   return [...rows.values()].sort((a,b)=>rank(a)-rank(b)||(b.updatedAt||0)-(a.updatedAt||0))
 }
+function boardSummary(crew,sid){
+  const blocks=new Map()
+  let count=0
+  for(const t of scopedRows(crew,sid).values()){
+    if(group(t)===0)count++
+    if(!stuck(t)||!t.ownerId)continue
+    const event=t.blockEvent||{at:t.updatedAt||0,text:blockReason(t)||'工单 '+t.id+' 阻塞，需核实'}
+    if(!blocks.has(t.ownerId)||blocks.get(t.ownerId).at<=event.at)blocks.set(t.ownerId,event)
+  }
+  return {count,blocks}
+}
+function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+function blockReason(t){return [t.recovery,t.blocked,t.blockEvent?.text].find(v=>typeof v==='string'&&v.trim())}
 function nextAction(t){
+  if(t.state==='待复审')return '异源复审'
+  if(t.state==='退回')return '负责人返工后提交'
   if(t.state==='待验收')return t.independent&&!t.approved?'异源复审':'主控验收'
   if(t.state==='已验收')return '主控交付'
   if(stuck(t))return '主控核实卡点'
   if(t.state==='执行中')return t.rework?'负责人返工后提交':'负责人提交结果'
   return ''
 }
-function TaskBoard({R,crew,sid,name,brief}){
-  const h=R.createElement,[filter,set]=R.useState(-1),tasks=boardRows(crew,sid)
+function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
+  const h=R.createElement,[filter,set]=R.useState(-1),tasks=focusId!=null?[]:boardRows(crew,sid)
   const counts=groups.map((_,i)=>tasks.filter(t=>group(t)===i).length)
   const active=counts[filter]?filter:-1
   R.useEffect(()=>{if(active!==filter)set(-1)},[active,filter])
-  const shown=active<0?tasks:tasks.filter(t=>group(t)===active)
+  const [query,search]=R.useState(''),[limit,show]=R.useState(3)
+  const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shown=tasks.filter(t=>{
+    if(active>=0&&group(t)!==active)return false
+    if(!words.length)return true
+    const source=[t.id,t.title,t.ownerId?name(t.ownerId):'',nextAction(t)].join(' ').toLowerCase()
+    return words.every(word=>source.includes(word))
+  })
+  const remaining=shown.length-limit
   const row={display:'flex',alignItems:'baseline',flexWrap:'wrap',gap:6}
-  const tab=(title,i,n)=>h('button',{type:'button',key:i,style:{fontSize:13,margin:0,padding:'5px 7px',flex:'1 0 auto'},'aria-pressed':i===active,onClick:()=>set(i)},title+' '+n)
+  if(focusId!=null){
+    const target=scopedRows(crew,sid).get(focusId)
+    return h('section',{style:{overflowWrap:'anywhere',minWidth:0}},
+      h('div',{style:{...row,justifyContent:'space-between'}},h('strong',null,'工单 · '+focusId),h('button',{type:'button',onClick:onBack},'返回全部任务')),
+      target?card(target):h('p',{role:'status'},'这张工单已不在当前群记录中。'))
+  }
+  const tab=(title,i,n)=>h('button',{type:'button',key:i,style:{fontSize:13,margin:0,padding:'5px 7px',flex:'1 0 auto'},'aria-pressed':i===active,onClick:()=>{set(i);show(3)}},title+' '+n)
   return h('section',{style:{overflowWrap:'anywhere',minWidth:0}},
     h('div',{style:{...row,justifyContent:'space-between'}},h('strong',null,'本群复盘'),h('small',null,'已交付 '+tasks.filter(t=>t.state==='已交付').length+' / '+tasks.length)),
     !tasks.length?h('p',null,'暂无任务单。成员领票后，这里会显示负责人和进展。'):
     h('div',{role:'group','aria-label':'按任务状态筛选',style:{...row,gap:2,marginBlock:8}},tab('全部',-1,tasks.length),groups.map((g,i)=>counts[i]?tab(g,i,counts[i]):null)),
-    shown.slice(0,3).map(card),
-    shown.length>3?h('details',{key:sid+':'+active},h('summary',null,'查看其余 '+(shown.length-3)+' 项'),shown.slice(3).map(card)):null)
+    tasks.length>0&&h('input',{type:'search','aria-label':'搜索本群任务',placeholder:'任务号、标题、负责人或下一步',value:query,style:{width:'100%',boxSizing:'border-box'},onChange:e=>{search(e.target.value);show(3)}}),
+    tasks.length>0&&words.length>0&&h('small',{role:'status'},shown.length?'匹配 '+shown.length+' 项':'当前筛选下没有匹配任务'),
+    shown.slice(0,limit).map(card),
+    remaining>0&&h('button',{type:'button',onClick:()=>show(limit+20)},remaining>20?'再看 20 项（余 '+remaining+' 项）':'查看其余 '+remaining+' 项'),
+    limit>3&&shown.length>3&&h('button',{type:'button',onClick:()=>show(3)},'收起至前三项'))
     function card(t){
       const title=String(t.title||'').replace(/^\[WG-[\da-f]+\]\s*/i,'')||'未命名任务'
       const tone=['#ffd18b','var(--mint)','#b7c5d9','#b7c5d9'][group(t)]
-      const status=t.state==='已验收'?'已验收 · 待交付':t.state||'状态未知'
+      const status=stuck(t)?'阻塞':t.state==='待验收'&&t.independent&&!t.approved?'待复审':t.state==='已验收'?'已验收 · 待交付':t.state||'状态未知'
       const submitted=['待验收','已验收','已交付'].includes(t.state)
       const result=submitted&&t.submission
-      const text=stuck(t)&&t.recovery||result||(t.progress??(/^验收[:：]/.test(t.checkpoint)?'':t.checkpoint))
+      const reason=stuck(t)&&blockReason(t)
+      const text=reason||result||(t.progress??(/^验收[:：]/.test(t.checkpoint)?'':t.checkpoint))
       const next=nextAction(t)
       return h('div',{key:t.id,style:{marginBlock:10,padding:'2px 10px',borderInlineStart:'3px solid '+tone}},
         h('div',{style:row},h('b',{style:{color:tone}},status),h('small',null,t.ownerId?name(t.ownerId):'未指定负责人'),t.rework>0?h('small',null,'返工 '+t.rework+' 次'):null),
-        h('strong',null,title),text&&h('div',null,(stuck(t)?'卡点：':result?'结果：':'进展：')+brief({kind:'progress',text})),
+        h('strong',null,title),text&&h('div',null,(reason?'卡点：':result?'结果：':'进展：')+brief({kind:'progress',text})),
         !result&&h('div',null,h('small',null,'结果：未上报')),
         next&&h('div',null,'下一步：'+next),
+        onBlock&&t.blockEvent?.id&&stuck(t)&&h('button',{type:'button',onClick:()=>onBlock(t.blockEvent)},'查看卡点原消息'),
         h('details',null,h('summary',null,'原始记录 · '+t.id),h('div',{style:{whiteSpace:'pre-wrap'}},t.title),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))
     }
 }
 
-return Object.freeze({boardRows,TaskBoard})})(),
+return Object.freeze({boardRows,boardSummary,pendingCount,TaskBoard})})(),
 dsCore:(()=>{const module={exports:{}};
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -9477,6 +9573,14 @@ function toRuns(canvas) {
   }
   return runs;
 }
+function fromRows(rows) {
+  const h = rows.length, w = rows[0].length;
+  const c = createCanvas(w, h);
+  for (let y = 0;y < h; y++)
+    for (let x = 0;x < w; x++)
+      c.rows[y][x] = rows[y][x];
+  return c;
+}
 function solidCount(canvas) {
   let n = 0;
   for (let y = 0;y < canvas.h; y++)
@@ -9485,6 +9589,13 @@ function solidCount(canvas) {
         n++;
   return n;
 }
+
+// client/dumate-scene/src/brand-pixels.mjs
+function brandFor(modelString) {
+  const m = String(modelString || "").toLowerCase().split("/").pop();
+  return /deepseek|deep-seek|深度求索/.test(m) ? "deepseek" : /gpt|openai|codex|^o[134]/.test(m) ? "openai" : /claude|sonnet|opus|haiku/.test(m) ? "claude" : /gemini|gemma/.test(m) ? "gemini" : /qwen|通义/.test(m) ? "qwen" : /moonshot|kimi/.test(m) ? "kimi" : /glm|zhipu|智谱/.test(m) ? "glm" : /doubao|豆包|seed-/.test(m) ? "doubao" : /grok/.test(m) ? "grok" : /minimax/.test(m) ? "minimax" : "generic";
+}
+var pixels = { openai: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAfUlEQVR4nI2TQQ4AIQgDwfj/L7OnJVhbxJOWMhAibvwEvF34aCBAR1gLRHMMtSugEi/vHrSJiX8sAfEwM2DGFqmMSQivWgtwcq/V3cyCAeiECTQ7yIGIllvoAlMFoUY73UVglZWehTaIx4QFEMGHcfqVJeW1OLhoeqsE8PJ/dswyCRWSYLQAAAAASUVORK5CYII=", deepseek: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABSUlEQVR4nMWSTW4TQRCFv/dmIuwFS87DFiQsuAUCwxk4QVZRvOQQ2EhIORALDuCYzNRj0ePxIMg6tWl1d72/6oanLi0377ZhCBgII0FRZ+1vxOZDQGP2u/6CSegBXm9P9OkzEiQIcKap3623NCDM5lPyIHQVyLaiV5/D1VgN+Z8KwkEDR6xnEaJJtNV9PQ5uGUOodN0akkVj6G21QJEmzoRCC8JMgVi4LML32wZ1AmNOHHZiv5NOa2sGcXZrIdA0c6ebFSyB3c+Iu2txuO1E2pEkJCI8DT7o/sLvZl28/LJQBVYvPJO09XL/7esloikrgee/au7YbMPxJxArWRKLXv5r4gJ483GIZELw0apVRYIqCw1Yzvk9Tivr7nrpADjsepFCgVpXGq2wKpYTPMUwq3vyj4NzvX0fRjd1ZEIhwoM7/bh5/K88bf0BuQafLVfJXysAAAAASUVORK5CYII=", claude: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABx0lEQVR4nH2SvW5TURCEv9lrG+cJQkQZAU4qXsY2Nc9grECDUoGJeA6IXfAiNKAoJJGAiAbRhzjBvmcozr3+A7HdnrMzOzu7YiUuBn1S4BA8GB0L4Px5F8rwx69JvcmEzYjVJDVzaszJiy4A5TxsoLu/D8CXZ485GXT/TdB5+RYwIJq3BQCNzIgODzk96DMvkxsh1xgBnA37FqCEbpqilWwwP9o/tXNz1wK22knXU1kStum8HmupIJBlUoFb80TYCHFvuo0wtpnWYMynb9aaAoDPT7sUIRvhSjYYSYuxwEznMz16856/CAA87nL+Ic+XgUtolShFIlJhO2WCs2HPdY+EJUMITJa81sCmrgVRkNQAyWAwgYyEwyhtgMm+QFJEEBRczZrrIwCcHvQpjLGxtCiwye5Iq5bkNWcTnyBdudLHUuyCAgN32m1dcsnO7TYpqt+LQR8XeYwyWRGyEGEpyVkNWnRtKml3NGFxB2W1363fVosCEJGsUrYxjdpPG8nMLH+vTj0A9o7e0RmNda0GZdiyuX80ph55dzSpTBAiRKBfN7EkqCMVebcPqzOtVKt+E6BIdF6N2Rsdb/q/HgbOhj1fDHv/rfsD6Rzh1ThOzywAAAAASUVORK5CYII=", gemini: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABq0lEQVR4nIWTO4sTYRSGn28umZkku4VIhuyukXU7sRCC2NgYRPwRNlpEWysLbWwUf0L+gT9AWBEbsbEI2CiIQljibmbcDewlmcllLsdiIxZz8VQfnPe873suH5TEpNNh0umUQTBKk7ou6flTFWG0okS/3SXQHYbVFr1ut1CkkKDWSmRQ3+bH+g4kN6UIl2vt04MnzOd18W0X33YZWS6es6nevNr5P8Hn5/c5mWzIYHaVkd3Et1w8x2VsXmCpVdSXZyqfoN9rUzNFDo8v8/P0Bt+CW+xbm/y2G0yNGoKCVSPrS9THF+elxuRDA0MSWUQjDs4uMk4Ve7rJd6vBmBaxMjJyZxXk+kshNfmXFS0lcBKOtIihFeGZU9JggR7nb1qt3Bhrdw4BVL/X5mRjKcf1kLlxRBwPidI17LCFltgrlWwLmSE+fXeXQeTK16BNOL2GE2xjzbZQaQUlZIaYuYPX995ziqjE3mdRHTKv/mJh+yhZZopzHfyN5tvHMouaOMEVrHCLve7tXGzhX/AOUlW95ItKdbwgLBQqDWv3oTi7jwrPuNQBgGEqBXGpyB+jOaFUXCG/PwAAAABJRU5ErkJggg==", qwen: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABEUlEQVR4nIWTQXbCMAxE/yih8FhwkJT0/rfoApa9RyGv8XThBJLYtFrYz08jzXhki0oce5PAkJf7RarhACoJs++xnkdCKI1PxG0AvlRvcOgfxK/DoB36/hRRSf5dPNGmn4xrj51JgREIlFy9V9nDGdaOgWeLbCwjhP2Pjvs17+2KTmDhV64fP8w4YsekFwhVFJ+6kv7UmdFYAQE+vGdM3C5rywUMTWnk0CxGCzgwmAAR3qgwvC1UvHUuBitgf2Ya45ZPEAsV0bCleFC1kI2rZQ9nk6JCMDcWmhuUBAYJYvOwbFCglGC4ihagNRpz7nkFIbuUfr+h+R9M0Nex771yPoGGy7qk/AuL2DVoVmVgWwzwC4DibskUssHyAAAAAElFTkSuQmCC", kimi: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAaElEQVR4nNXSQQ6AIAwEwK3xDT7Yjy8HYrQNbAs3uUCgO4EUw8a4bhIADMC5A5j1mQHgcz7I8LM2shfxtSTgwlE+ktvKcAakYQWUwjOAg70lYAmsABKZAQbdTlcYC7KP5GqqT5Cd+PlonX4TsskWipQAAAAASUVORK5CYII=", glm: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABfUlEQVR4nI2TMY7TQBiFvzfjsIq0VFQUXICCJlrFHIAjRNjS0uYaiGtwALzStlxgJQqnSItEiehoACkSSLH9KJyJHe8q8Kr5///9M/97MwNn8OLaLNY+RyFME3k5NFzu4eLXw7WEbJpoR5wuYvpY01qCABZrs32v05MEz/Z9/C0DGzY3Ayf1ZADzHeTXhhbqShgsw1chB4jg/igrL4EI2W7kwacPggbSwDIYeGR48nNslsBY7aEnSUh4vjLzDLaVWL42Eu6Adoe2H8WiNL8b+Hw7tClfGcdeX146WSYbn+wulCasK2lZGLUQQoTQ9ZxksppexjmEDkKcSFiszewH1LdiWfroSXOQcPXGdHNObuy4elkag+tKygsbwb5BM8BZfyv1jbTsa9pUGsxNPqQNk/gYsWd9aIC3BqPY9T1weIkX3+HubhgrdKiL0D6Gyy/w5ykEAe/E5sBZrUz9kDnj954Xdl74mLgq7jt77zON3c8Csgefoqbsf+DVf3znv5YOoXvei+2/AAAAAElFTkSuQmCC", doubao: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABsklEQVR4nHWTTWsTURSGnzPTabKoKLQIiqQWlEJAN8VGXFiUCoL/wW2pf8atuBSqoEtXbooBwcYUXLTiQgpFW1QwLYWKkzD3vi5mOh9McmC+7tz35Tkf1yjFyyfCCxkgZYsB/E2wtefGuAjOXjbWhTIxgFl2Cf7E6MptTTZ4tZaKx+4AIiCQ07WH9S0BgEJk4wkBmGumz+GxU7tdNUkN/GSxBNMhNENhwOk5p6WlwmRqksgMc4LHz1K05a9djfZmGG7PMvg4p5UVWbdrGMDGel5zdo49QxfY0zfVnJb3N/M0FYeMvs1w/dGeVQjeHXo2f3o76Ic1qnKNrOlo3Dhh//ts0cbPR573v8VBf2xWpcEovhtRlBqcJvD2hwAB9Xa0d18XA3KmBz5cvpsadH85/jlQAVSJ8xcuYiVjSZgFBlkbtwdZbhP66XyV32T05u+RG8RJ+j/FrE9b2Vjy9Bbu5zgZs2V3o9Xx+cgu3hE3X3wRGAi8d/bp6mqlGgGAM19aFKOjRK1OorgRK1o8Ae8ZjGLrLzyo0U0BHPammb81NB+E6VEmPYXNzsCiS7DVWh1bG4D/EM+4xZkwFGcAAAAASUVORK5CYII=", grok: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAYElEQVR4nM2SMQ7AIAwDL1X//2U6IUHAqZnabMg+YxHg64lCay/+BsRtgjtPAOSAEVbtpgsuYbLgHNDFCl401cCC3QAJuwHVqqeAbnTWeNRgnOWh889ymoQ8bMJK+B/zALB8EBmFxXWUAAAAAElFTkSuQmCC", minimax: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABZUlEQVR4nKWSPW4UQRCFv1c9szte8yMCIyIIEQERB0DEjh2TkSH7AEhcxhkREQEisMg5AYYAgQSyLYGNF8/29CNYLzB4bCzzolap6quqVw3/KQ0FvbbG3rvLjrqjHR/q+hi+OzuqwuTF815NDAH2tq+CBZilrvF+tkVgFdrVVf4JsIW9GM/zYElCJqs/dLV4fLm5ASOx8vYKu3wawObfDR7dg6/XoBzMm7y/9ZQmHTjVGSITTSsorsYzoiow+kFSEU1rCaXmyEqZqLv5ClWeQoEI5KGdTkjM2iIJ4sONJ+erOUUBpkQ55aDnAkDlZFsXQvSKdu6s05Gdjk2MJquuCq6n7pvYOndHapaLB//BQg2J6R8OBULJFjBZHpE2X6sHiOMb2OEI0Tq7wb8Q25NGNioKafPlyRUAdu4+pmjGyu1dvn1cQursUUsKdOnVs7M9+Fu+/5D9Ltv1jDflsx5sbZ2VfjH9BG9wk8VUtcGtAAAAAElFTkSuQmCC" };
 
 // client/dumate-scene/src/people.mjs
 var SPRITE_W = 26;
@@ -9518,8 +9629,50 @@ var ROLE_LOOKS = [
 ];
 var INTERN_LOOK = { key: "intern", name: "实习生", hairStyle: "short", hair: "#3d2f2a", hairLight: "#5c4840", cloth: "#9fb4c9", clothShade: "#7c93ab", clothLight: "#c2d4e6", accent: "#3ba36b", accentShade: "#2a7a4e", glasses: false, ...SKIN, ...PANTS };
 var TEMP_VARIANTS = [ROLE_LOOKS[7], ROLE_LOOKS[8], ROLE_LOOKS[9], ROLE_LOOKS[10]];
+var MODEL_LOOKS = {
+  openai: { hairStyle: "slick", hair: "#26352e", hairLight: "#496c5b", cloth: "#e4e9e1", clothShade: "#abbab1", clothLight: "#ffffff", accent: "#19b68c", accentShade: "#107b60", pants: "#283631", pantsShade: "#17231f", shoes: "#202a25", shoesLight: "#3c5048", glasses: true, faceStyle: "spark" },
+  deepseek: { hairStyle: "whale", hair: "#2856a4", hairLight: "#5fa6f8", cloth: "#3d79d5", clothShade: "#234d96", clothLight: "#84caff", accent: "#70cfff", accentShade: "#326bb9", pants: "#222b50", pantsShade: "#161e3b", shoes: "#263862", shoesLight: "#5174b1", glasses: false, faceStyle: "spark" },
+  claude: { hairStyle: "bun", hair: "#4c3328", hairLight: "#93694a", cloth: "#cf8054", clothShade: "#9c5439", clothLight: "#f1af81", accent: "#ffe2c5", accentShade: "#c89d76", pants: "#493934", pantsShade: "#302420", shoes: "#372822", shoesLight: "#654a3b", faceStyle: "calm" },
+  gemini: { hairStyle: "perm", hair: "#242b62", hairLight: "#676ec9", cloth: "#7c8ff5", clothShade: "#5362c0", clothLight: "#b5c0ff", accent: "#f4bd67", accentShade: "#b68337", pants: "#383d6d", pantsShade: "#242a4e", shoes: "#353968", shoesLight: "#787ed6", faceStyle: "spark" },
+  qwen: { hairStyle: "cap", hair: "#263e55", hairLight: "#50799c", cloth: "#505bc9", clothShade: "#373d9c", clothLight: "#8696ff", accent: "#ab67ff", accentShade: "#713cba", pants: "#282d63", pantsShade: "#1c2047", shoes: "#303568", shoesLight: "#6c74c0", faceStyle: "calm" },
+  kimi: { hairStyle: "short", hair: "#28282f", hairLight: "#53546a", cloth: "#e9edf8", clothShade: "#a8b3d1", clothLight: "#ffffff", accent: "#5068ff", accentShade: "#3346bd", pants: "#313c61", pantsShade: "#202945", shoes: "#272d46", shoesLight: "#6573a2", faceStyle: "calm" },
+  glm: { hairStyle: "beanie", hair: "#293746", hairLight: "#4e708b", cloth: "#3084c0", clothShade: "#1e578c", clothLight: "#69c7f8", accent: "#2463aa", accentShade: "#15477e", pants: "#273d58", pantsShade: "#192b40", shoes: "#233851", shoesLight: "#4f7ea4", glasses: true, faceStyle: "spark" },
+  doubao: { hairStyle: "bob", hair: "#383345", hairLight: "#6b6079", cloth: "#d9e8f8", clothShade: "#9ab4d1", clothLight: "#f5fbff", accent: "#437eff", accentShade: "#2e54b3", pants: "#3b5683", pantsShade: "#263c62", shoes: "#293b61", shoesLight: "#627dad", faceStyle: "calm" },
+  grok: { hairStyle: "slick", hair: "#282c34", hairLight: "#586170", cloth: "#434b59", clothShade: "#252a33", clothLight: "#727d91", accent: "#dbe1e7", accentShade: "#8f9ba8", pants: "#252a33", pantsShade: "#14171e", shoes: "#1d2026", shoesLight: "#4c5460", glasses: true, faceStyle: "calm" },
+  minimax: { hairStyle: "cap", hair: "#512b38", hairLight: "#8f5165", cloth: "#d85b6b", clothShade: "#9f384b", clothLight: "#fa91a0", accent: "#ffc2b5", accentShade: "#b87973", pants: "#513440", pantsShade: "#38222d", shoes: "#462c35", shoesLight: "#8b5467", faceStyle: "spark" }
+};
+var CHARACTER_FAMILIES = new Set(["deepseek", "doubao", "claude", "gemini"]);
+var MODEL_VARIANTS = [
+  { hairStyle: "slick", glasses: true, faceStyle: "spark" },
+  { hairStyle: "fringe", glasses: false, faceStyle: "calm" },
+  { hairStyle: "bun", glasses: true, faceStyle: "spark" },
+  { hairStyle: "perm", glasses: false, faceStyle: "calm" },
+  { hairStyle: "flattop", glasses: false, faceStyle: "spark" },
+  { hairStyle: "cap", glasses: true, faceStyle: "calm" },
+  { hairStyle: "fringe", glasses: true, faceStyle: "spark" },
+  { hairStyle: "visor", glasses: false, faceStyle: "calm" }
+];
+function modelLabel(member) {
+  const m = member || {};
+  const brand = brandFor(m.modelName);
+  const number = m.modelNumber == null ? "" : String(m.modelNumber).replace(/^#+/, "");
+  return { brand, number, name: brand === "generic" ? number : brand + (number ? " " + number : "") };
+}
 function lookOf(member) {
   const m = member || {};
+  if (m.modelName || m.modelNumber != null) {
+    const { brand, number } = modelLabel(m);
+    const base = MODEL_LOOKS[brand];
+    const instance = Number.parseInt(number, 10) - 1;
+    const variant = base && Number.isInteger(instance) && instance >= 0 ? MODEL_VARIANTS[instance % MODEL_VARIANTS.length] : null;
+    return {
+      key: "model-" + brand + (variant ? "-" + instance % MODEL_VARIANTS.length : ""),
+      name: brand,
+      modelBrand: brand,
+      ...base ? { ...SKIN, ...PANTS, ...base } : hashId(m.id) % 2 ? INTERN_LOOK : ROLE_LOOKS[hashId(m.id) % ROLE_LOOKS.length],
+      ...CHARACTER_FAMILIES.has(brand) ? { modelVariant: variant ? instance % MODEL_VARIANTS.length : 0 } : variant || {}
+    };
+  }
   const seat = m.seat;
   if (Number.isInteger(seat) && seat >= 0 && seat <= 6)
     return ROLE_LOOKS[seat];
@@ -9562,12 +9715,114 @@ function paletteOf(look) {
     r: "#d94a3d",
     R: "#9e2f28",
     m: "#b3565c",
+    j: "#d3efff",
+    O: "#f48a4f",
+    B: "#679cff",
+    V: "#f27373",
+    G: "#57d3a2",
+    Q: "#ffd86e",
     u: "rgba(20,16,40,0.24)"
   };
+}
+var WHALE_HOOD = fromRows([
+  ".........eeeeeeee.........",
+  ".......eeccccccccee.......",
+  "......eclllllcccccce......",
+  ".....ecllcccckcccckce.....",
+  "..e.ecccjzzzzzzzzjcce.e...",
+  ".eeeecjjjhhhhhhhhjjceeee..",
+  ".ecccejzhggghhhhzzjeclce..",
+  "..eclcejh......h.jeclce...",
+  "...eeejh........hjeee.....",
+  ".....ejh..........hje.....",
+  "......hh..........hh......",
+  ".....ehg..........ghe.....",
+  ".....ehg..........ghe.....",
+  ".....ehg..........ghe.....",
+  ".....ehg..........ghe.....",
+  ".....ehg..........ghe.....",
+  "......hgg........ggh......",
+  "......ehg........ghe......",
+  ".......hg........gh.......",
+  ".......eh........he.......",
+  "........h........h........"
+]);
+var WHALE_BUST = fromRows([
+  ".....eeeeee.....",
+  "....eclcccce....",
+  "...eclcckckce...",
+  ".eeccjzzzzjccee.",
+  "eclcjjhhhhjjclce",
+  ".ecljhgghhjclee.",
+  "..eejh...hjcee..",
+  "...ehg....ghe...",
+  "...ehg....ghe...",
+  "...ehg....ghe.ee",
+  "...ehg....ghecl.",
+  "...ehg....ghec..",
+  "...ehg....ghcce.",
+  "...ehg.zz.ghe.ee",
+  "....hg.zz.gh....",
+  "....eh.zz.he...."
+]);
+var WHALE_TAIL = fromRows([
+  "......ee",
+  ".....eel",
+  "....ecll",
+  "...eccc.",
+  "...ecl..",
+  "..eccc..",
+  "..eclcc.",
+  ".eccelce",
+  ".ecc.eee",
+  "ecc.....",
+  "ecc.....",
+  "ee......"
+]);
+var CLAUDE_PIN = fromRows([
+  "O.O.O",
+  ".OOO.",
+  "OOyOO",
+  ".OOO.",
+  "O.O.O"
+]);
+var GEMINI_PIN = fromRows([
+  "..B..",
+  ".BBV.",
+  "GGzVV",
+  ".GQQ.",
+  "..Q.."
+]);
+function drawFamilyPin(c, look, bust = false) {
+  if (look.modelBrand === "claude")
+    c.stamp(CLAUDE_PIN, bust ? 11 : 18, 0);
+  if (look.modelBrand === "gemini")
+    c.stamp(GEMINI_PIN, bust ? 10 : 17, 0);
+  if (look.modelBrand === "doubao")
+    c.hline(bust ? 9 : 15, bust ? 4 : 5, 3, "a");
+  if (look.modelVariant == null)
+    return;
+  const x = bust ? 4 : 9, y = bust ? 13 : 15;
+  for (let i = 0;i < 3; i++)
+    if (look.modelVariant & 1 << i)
+      c.px(x + i, y, "a");
 }
 function drawHair(c, look) {
   const h = "h", g = "g", a = "a", b = "b";
   switch (look.hairStyle) {
+    case "whale":
+      c.stamp(WHALE_HOOD, 0, 0);
+      break;
+    case "bob":
+      c.rect(7, 2, 12, 2, h);
+      c.rect(5, 4, 16, 9, h);
+      c.rect(8, 7, 10, 7, "s");
+      c.rect(8, 7, 3, 1, h);
+      c.rect(6, 12, 2, 2, h);
+      c.rect(18, 12, 2, 2, h);
+      c.hline(8, 4, 6, g);
+      c.vline(6, 7, 4, g);
+      break;
     case "short":
       c.rect(8, 2, 10, 1, h);
       c.rect(6, 3, 14, 3, h);
@@ -9631,6 +9886,33 @@ function drawHair(c, look) {
       c.rect(15, 6, 4, 1, h);
       c.rect(13, 2, 1, 4, g);
       break;
+    case "fringe":
+      c.rect(7, 1, 12, 2, h);
+      c.rect(5, 3, 16, 3, h);
+      c.rect(6, 6, 2, 3, h);
+      c.rect(18, 6, 2, 3, h);
+      c.rect(8, 6, 4, 2, g);
+      c.px(15, 6, h);
+      c.px(16, 6, h);
+      c.rect(9, 3, 2, 1, g);
+      break;
+    case "flattop":
+      c.rect(8, 0, 10, 2, h);
+      c.rect(6, 2, 14, 4, h);
+      c.rect(6, 6, 2, 4, h);
+      c.rect(18, 6, 2, 4, h);
+      c.rect(8, 6, 3, 1, h);
+      c.rect(16, 6, 3, 1, h);
+      c.rect(10, 2, 4, 1, g);
+      break;
+    case "visor":
+      c.rect(7, 2, 12, 2, h);
+      c.rect(6, 4, 14, 2, h);
+      c.rect(6, 6, 2, 3, h);
+      c.rect(18, 6, 2, 3, h);
+      c.rect(7, 6, 12, 1, g);
+      c.rect(16, 6, 2, 1, "x");
+      break;
   }
 }
 function drawFace(c, look, mode) {
@@ -9643,6 +9925,7 @@ function drawFace(c, look, mode) {
   c.px(19, 9, "d");
   c.px(19, 10, "d");
   drawHair(c, look);
+  drawFamilyPin(c, look);
   c.px(7, 11, "d");
   c.px(18, 11, "d");
   const eyes = (ry) => {
@@ -9721,6 +10004,15 @@ function drawFace(c, look, mode) {
       eyes(8);
       c.px(12, 12, "m");
       c.px(13, 12, "m");
+  }
+  if (look.faceStyle === "spark") {
+    c.px(9, 8, "z");
+    c.px(16, 8, "z");
+    c.px(8, 11, "d");
+    c.px(17, 11, "d");
+  } else if (look.faceStyle === "calm") {
+    c.hline(8, 8, 2, "g");
+    c.hline(15, 8, 2, "g");
   }
   if (look.glasses) {
     c.hline(7, 7, 4, "x");
@@ -9806,8 +10098,23 @@ function base(c, look, opt) {
   opt = opt || {};
   c.rect(7, 38, 12, 1, "u");
   c.rect(5, 39, 16, 1, "u");
+  const whale = look.hairStyle === "whale";
+  if (whale)
+    c.stamp(WHALE_TAIL, 18, opt.legs === "walkA" ? 14 : opt.legs === "walkB" ? 16 : 15);
   drawLegs(c, opt.legs || "stand");
   drawTorso(c);
+  if (whale) {
+    c.rect(10, 19, 7, 7, "j");
+    c.rect(11, 19, 5, 5, "z");
+    c.hline(11, 26, 5, "j");
+    c.px(11, 18, "z");
+    c.px(15, 18, "z");
+    if (look.key !== "model-deepseek") {
+      const scarf = ["a", "Y", "R", "m", "z", "T", "y", "b"][look.modelVariant];
+      c.rect(9, 18, 9, 2, scarf);
+      c.rect(15, 19, 2, 5, scarf);
+    }
+  }
   c.rect(11, 15, 4, 2, "d");
   drawFace(c, look, opt.face);
   if (!opt.noArms) {
@@ -10280,7 +10587,16 @@ function buildBust(look) {
   c.rect(4, 6, 1, 3, "d");
   c.rect(11, 6, 1, 3, "d");
   const st = look.hairStyle;
-  if (st === "bald") {
+  if (st === "whale") {
+    c.rect(5, 6, 6, 5, "s");
+    c.stamp(WHALE_BUST, 0, 0);
+  } else if (st === "bob") {
+    c.rect(4, 1, 8, 2, "h");
+    c.rect(3, 3, 10, 8, "h");
+    c.rect(5, 5, 6, 6, "s");
+    c.hline(5, 3, 4, "g");
+    c.px(5, 5, "h");
+  } else if (st === "bald") {
     c.rect(3, 5, 1, 3, "h");
     c.rect(12, 5, 1, 3, "h");
     c.px(6, 3, "i");
@@ -10309,6 +10625,23 @@ function buildBust(look) {
     c.rect(3, 4, 1, 3, "h");
     c.rect(12, 4, 1, 3, "h");
     c.rect(7, 1, 1, 4, "g");
+  } else if (st === "flattop") {
+    c.rect(3, 0, 10, 3, "h");
+    c.rect(3, 3, 1, 3, "h");
+    c.rect(12, 3, 1, 3, "h");
+    c.rect(5, 1, 4, 1, "g");
+  } else if (st === "fringe") {
+    c.rect(4, 1, 8, 4, "h");
+    c.rect(3, 3, 1, 4, "h");
+    c.rect(12, 3, 1, 4, "h");
+    c.rect(5, 4, 3, 1, "g");
+    c.rect(9, 4, 3, 1, "h");
+  } else if (st === "visor") {
+    c.rect(4, 1, 8, 4, "h");
+    c.rect(4, 5, 8, 1, "g");
+    c.rect(3, 4, 1, 3, "h");
+    c.rect(12, 4, 1, 3, "h");
+    c.rect(9, 4, 2, 1, "x");
   } else {
     c.rect(4, 1, 8, 4, "h");
     c.rect(3, 4, 1, 3, "h");
@@ -10323,6 +10656,15 @@ function buildBust(look) {
   c.px(8, 9, "m");
   c.px(4, 8, "d");
   c.px(11, 8, "d");
+  if (look.faceStyle === "spark") {
+    c.px(6, 6, "z");
+    c.px(10, 6, "z");
+    c.px(4, 8, "d");
+    c.px(11, 8, "d");
+  } else if (look.faceStyle === "calm") {
+    c.hline(5, 6, 2, "g");
+    c.hline(9, 6, 2, "g");
+  }
   if (look.glasses) {
     c.hline(4, 5, 4, "x");
     c.hline(4, 8, 4, "x");
@@ -10331,6 +10673,7 @@ function buildBust(look) {
     c.px(7, 6, "x");
     c.px(8, 6, "x");
   }
+  drawFamilyPin(c, look, true);
   c.px(0, 0, ".");
   return c;
 }
@@ -10338,7 +10681,7 @@ var cache = new Map;
 var DEFAULT_LOOK = ROLE_LOOKS[0];
 function compilePose(name, look) {
   look = look || DEFAULT_LOOK;
-  const key = name + "|" + look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0);
+  const key = name + "|" + look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0) + "|" + (look.faceStyle || "") + "|" + (look.accent || "") + "|" + (look.faceStyle === "calm" ? look.hairLight : "");
   if (cache.has(key))
     return cache.get(key);
   const builder = POSE_BUILDERS[name];
@@ -10464,10 +10807,19 @@ function computeLayout(view) {
   temps.forEach((m, i) => benchIndex.set(String(m.id), i));
   const queued = [];
   function queue(m) {
-    queued.push({ id: String(m.id), name: displayName(m, members), state: m.state, mentorId: m.mentorId });
+    queued.push({ id: String(m.id), name: displayName(m, members), state: m.state, mentorId: m.mentorId, modelName: m.modelName, modelNumber: m.modelNumber, taskHint: m.taskHint });
   }
   function pushActor(m, fields) {
     const a = { id: String(m.id), member: m, name: displayName(m, members), look: lookOf(m), overflow: false, ...fields };
+    const model = modelLabel(m);
+    if (model.name) {
+      a.modelName = model.name;
+      a.modelBrand = model.brand;
+    }
+    if (model.number)
+      a.modelNumber = model.number;
+    if (m.taskHint != null && String(m.taskHint).trim())
+      a.taskHint = String(m.taskHint).trim();
     actors.push(a);
     if (a.box)
       occupied.push(a.box);
@@ -12176,6 +12528,8 @@ var SCENE_CSS = `
 .dms-plate{pointer-events:auto;cursor:pointer;display:inline-flex;align-items:center;gap:calc(3*var(--u));margin:0;padding:calc(1*var(--u)) calc(5*var(--u));font:inherit;font-size:1em;font-weight:700;line-height:1.25;color:#fff;background:rgba(22,26,46,.94);border:calc(1.5*var(--u)) solid var(--plate,#9aa5bd);border-radius:calc(2*var(--u));box-shadow:0 calc(1.5*var(--u)) 0 rgba(0,0,0,.45);letter-spacing:.02em}
 .dms-plate{max-width:100%}
 .dms-plate>span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dms-plate__model{flex:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e1ebff;font-size:.82em;font-weight:700;letter-spacing:.01em}
+.dms-plate__sub{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:.76em;font-weight:600;line-height:1.3;text-shadow:0 1px 2px #101426}
 .dms-plate__dot{flex-shrink:0}
 .dms-plate:hover{background:#252c4c}
 .dms-plate:focus-visible{outline:calc(2*var(--u)) solid #ffd35c;outline-offset:calc(1*var(--u))}
@@ -12661,6 +13015,10 @@ function buildActorViews(engine, layout, view, t, reduced, period, cs, gagMap) {
       w,
       h,
       lie,
+      modelName: a.modelName,
+      modelNumber: a.modelNumber,
+      modelBrand: a.modelBrand,
+      taskHint: a.taskHint,
       pose,
       frames,
       ghost,
@@ -12709,7 +13067,7 @@ function createScene(React, paint) {
   const h = React.createElement;
   const rectCache = new Map;
   function spriteEntry(pose, look) {
-    const key = pose + "|" + look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0);
+    const key = pose + "|" + look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0) + "|" + (look.faceStyle || "") + "|" + (look.accent || "") + "|" + (look.faceStyle === "calm" ? look.hairLight : "");
     let entry = rectCache.get(key);
     if (entry)
       return entry;
@@ -12767,8 +13125,8 @@ function createScene(React, paint) {
         return;
       const c = canvas.current.getContext("2d");
       c.setTransform(2, 0, 0, 2, 0, 0);
-      paint(c, 360, [], 0, 0, null, props.tasks?.length ? ["见上方任务清单"] : [], { period, desks, seatIds: layout.seatsTaken, guests: new Set(layout.actors.filter((a) => a.kind === "bench").map((a) => a.benchIndex)) });
-    }, [period, layout, props.tasks]);
+      paint(c, 360, [], 0, 0, null, props.tasks ?? [], { experiment: props.experiment, period, desks, seatIds: layout.seatsTaken, guests: new Set(layout.actors.filter((a) => a.kind === "bench").map((a) => a.benchIndex)) });
+    }, [period, layout, props.tasks, props.experiment]);
     React.useEffect(() => {
       if (!large)
         return;
@@ -13088,12 +13446,15 @@ function createScene(React, paint) {
       }, delay);
       return () => clearTimeout(id);
     }, [bubbleKey]);
-    React.useEffect(() => {
+    const useMeasure = React.useLayoutEffect || React.useEffect;
+    useMeasure(() => {
       const el = rootRef.current;
       if (!el)
         return;
       const measure = () => {
-        const cw = el.clientWidth || 720;
+        const cw = el.clientWidth;
+        if (!cw)
+          return;
         const stageW = Math.max(paint ? Array.isArray(officeEvents) ? 1 : 320 : MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE));
         const s = Math.round(stageW / 720 * 1000) / 1000;
         setScale((prev) => Math.abs(prev - s) > 0.002 ? s : prev);
@@ -13152,12 +13513,14 @@ function createScene(React, paint) {
     const frameStyle = { "--u": scale + "px", fontSize: Math.round(11 * scale) + "px", width: 720 * scale + "px", aspectRatio: paint ? "1" : undefined, minWidth: paint ? Array.isArray(officeEvents) ? 0 : 320 : undefined, maxWidth: paint ? "100%" : undefined, margin: "auto" };
     const stageAria = `像素办公室场景 · ${PERIOD_LABEL[period]}${reducedMotion ? " · 低动效" : ""}`;
     const actorEls = visible.map((v) => {
-      const { id, name, look, x, y, w: spriteW, h: spriteH, opacity, flags, state } = v;
+      const { id, name, look, x, y, w: spriteW, h: spriteH, opacity, flags, state, modelName, taskHint } = v;
       const cls = "dms-actor" + (flags.petrified ? " dms-actor--petrified" : "");
       const member = v.member;
       const isFixed = v.actor.kind === "fixed";
       const roleDesc = isFixed ? member.role ? String(member.role) : SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : "" : member.benchPriority === 1 ? "PPT 主管" : v.actor.kind === "intern" ? `实习生${v.actor.mentorId ? "，跟随" + (nameOfMember(view, v.actor.mentorId, view.selfId) || "带教者") : ""}` : "临时成员";
-      const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? "，任务：" + member.task : ""}，点击查看成员`;
+      const task = taskHint || member.task;
+      const model = modelName || modelLabel(member).name;
+      const label = `${name}，${roleDesc}${model ? "，模型：" + model : ""}，${STATE_LABEL[state] || state}${task ? "，任务：" + task : ""}，点击查看成员`;
       const seated = paint && !v.encounter?.move && (v.actor.place === "seat" || v.actor.kind === "bench" && v.actor.place === "overflow");
       const k = paint ? seated ? 1.52 : v.actor.kind === "intern" ? 1.2 : 1.4 : 1;
       const style = { left: px(x), top: py(y), width: pw(spriteW * k), height: ph(spriteH * k), opacity, zIndex: Math.round(y), pointerEvents: "auto" };
@@ -13177,6 +13540,8 @@ function createScene(React, paint) {
         "data-member": id,
         "data-state": state,
         "data-pose": v.pose,
+        "data-model-brand": v.modelBrand || look.modelBrand,
+        "data-model-number": v.modelNumber,
         "data-posture": seated || v.actor.place === "bench" ? "seated" : v.actor.kind === "intern" ? "assistant" : v.actor.place,
         "data-encounter": v.encounter?.role,
         "data-encounter-phase": v.encounter?.phase,
@@ -13187,13 +13552,15 @@ function createScene(React, paint) {
     });
     const labelEls = [];
     for (const v of visible) {
-      const { id, name, look, x, y, state } = v;
+      const { id, name, look, x, y, state, modelName, taskHint } = v;
       const above = !paint && y > 372;
       const labelStyle = above ? { left: px(x), top: py(y - 44), "--plate": look.accent, transform: "translate(-50%, -100%)" } : { left: px(paint ? clamp3(x, 55, 665) : x), top: paint ? ph(Math.min(686, floorY(y) + 7)) : py(y + 2), "--plate": look.accent };
       if (paint) {
         const fixed = v.actor.place === "seat";
         labelStyle.maxWidth = pw(fixed ? 152 : 86);
         labelStyle.fontSize = fixed ? "1.3em" : "1em";
+        if (taskHint)
+          labelStyle.maxWidth = pw(fixed ? 184 : 132);
         if (fixed)
           labelStyle.top = ph(floorY(y) + (v.actor.seat === 0 ? 9 : 20));
       }
@@ -13238,10 +13605,14 @@ function createScene(React, paint) {
         }, h("span", { className: "dms-prog__fill", style: widthStyle }));
       }
       const plateChildren = [h("span", { key: "dot", className: "dms-plate__dot" }), h("span", { key: "nm" }, name)];
+      const model = modelName || modelLabel(v.member).name;
+      if (model || v.member.modelName)
+        plateChildren.push(h("span", { key: "model", className: "dms-plate__model", title: v.member.modelName || model }, v.modelBrand === "generic" ? String(v.member.modelName || "").slice(0, 10) + " " + (v.modelNumber || "") : model.replace(/^openai/, "GPT").replace(/^deepseek/, "鲸鱼娘")));
       if (paint && prog?.mode === "determinate")
         plateChildren.push(h("span", { key: "pct", style: { color: "#86ead3", fontSize: ".86em" } }, Math.round(prog.value * 100) + "%"));
       if (reducedMotion)
         plateChildren.push(h("span", { key: "st", className: "dms-plate__state" }, STATE_LABEL[state] || state));
+      const taskLine = taskHint ? h("span", { key: "task", className: "dms-plate__sub", title: taskHint, style: paint ? { maxWidth: pw(120) } : undefined }, taskHint) : null;
       const tags = [];
       if (state === "blocked") {
         tags.push(h("button", {
@@ -13266,10 +13637,11 @@ function createScene(React, paint) {
         type: "button",
         className: "dms-plate",
         "data-state": state,
-        title: name,
-        "aria-label": `${name}，${STATE_LABEL[state] || state}，点击查看成员`,
+        title: name + (model ? " · " + model : "") + (taskHint ? `
+` + taskHint : ""),
+        "aria-label": `${name}，${model ? "模型：" + model + "，" : ""}${STATE_LABEL[state] || state}${taskHint ? "，任务：" + taskHint : ""}，点击查看成员`,
         onClick: () => emit("openMember", v.member.id)
-      }, ...plateChildren), tags.length ? h("div", { className: "dms-tags" }, tags) : null));
+      }, ...plateChildren), taskLine, tags.length ? h("div", { className: "dms-tags" }, tags) : null));
       if (state === "resting" && (v.actor.restKind === "sofa-phone" || v.actor.restKind === "phone")) {
         labelEls.push(h("button", {
           key: "ph-" + id,
@@ -13355,7 +13727,7 @@ function createScene(React, paint) {
     });
     const hotspots = [];
     if (paint)
-      for (const [title, x, y, w, hgt, click] of [["任务白板", 300, 12, 316, 70, props.openBoard], ["打开会议室", 306, 90, 390, 100, () => emit("openChat", "meeting")], ["成果柜", 570, 245, 130, 32, props.openCabinet], ["复审收件盘", 566, 492, 138, 42, props.openBoard]])
+      for (const [title, x, y, w, hgt, click] of [["任务白板", 300, 6, 400, 80, props.openBoard], ["打开会议室", 306, 90, 390, 100, () => emit("openChat", "meeting")], ["成果柜", 570, 245, 130, props.experiment ? 240 : 32, props.openCabinet], ["复审收件盘", 566, 492, 138, 42, props.openBoard]])
         hotspots.push(h("button", { type: "button", key: title, className: "dms-hot", title: title === "任务白板" && props.tasks?.length ? props.tasks.join(`
 `) : title, "aria-label": title, onClick: click, style: { left: px(x), top: ph(y), width: pw(w), height: ph(hgt) } }));
     hotspots.push(h("button", {
@@ -13375,7 +13747,7 @@ function createScene(React, paint) {
         "aria-label": "打开群聊：会议室投影",
         onClick: () => emit("openChat", "meeting")
       }, h("span", { className: "dms-hot__tip", "aria-hidden": "true" }, "点投影打开群聊")));
-    {
+    if (!paint) {
       const lmp = FURNITURE.unreadLamp;
       const on = view.unread > 0;
       const lampSvg = h("svg", { viewBox: "0 0 18 26", width: "100%", height: "100%", shapeRendering: "crispEdges", "aria-hidden": "true", style: { display: "block" } }, h("rect", { x: 7, y: 0, width: 4, height: 6, fill: "#3a4057" }), h("rect", { x: 2, y: 5, width: 14, height: 18, fill: "#2a3147" }), h("rect", { x: 4, y: 8, width: 10, height: 10, fill: on ? "#ffd35c" : "#525d7a" }), h("rect", { x: 6, y: 10, width: 4, height: 3, fill: on ? "#fff2c4" : "#6b7694" }), h("rect", { x: 3, y: 23, width: 12, height: 3, fill: "#3a4057" }), on ? h("rect", { x: 1, y: 6, width: 16, height: 14, fill: "#ffd35c", opacity: 0.22 }) : null);
@@ -13482,9 +13854,9 @@ function createScene(React, paint) {
       "data-version": SCENE_VERSION,
       role: "group",
       "aria-label": stageAria
-    }, paint && props.tasks?.length ? h("section", { "aria-label": "当前任务清单", style: { boxSizing: "border-box", width: "100%", minWidth: 0, maxWidth: 900, margin: "0 auto 8px", padding: "8px 10px", border: "1px solid #57958a", borderRadius: 8, background: "#223849", color: "#ffefd4" } }, h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingInlineEnd: 30 } }, h("strong", null, "当前任务"), props.openBoard ? h("button", { type: "button", onClick: props.openBoard, style: { color: "inherit", background: "#285753", border: "1px solid #84cab3", borderRadius: 4, padding: "2px 7px" } }, "查看流程") : null), h("ul", { style: { paddingInlineStart: 22, margin: "6px 0 0", display: "grid", gap: 6 } }, props.tasks.map((task, i) => h("li", { key: i, style: { minWidth: 0, lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere", paddingInlineEnd: 4 } }, task)))) : null, layout.queued.length ? h("details", { className: "dms-waitlist" }, h("summary", { className: "dms-waitlist__title" }, "候位成员（" + layout.queued.length + "）"), h("ul", { className: "dms-waitlist__list" }, layout.queued.map((a) => {
+    }, paint && props.tasks?.length ? h("section", { "aria-label": "当前任务清单", style: { boxSizing: "border-box", position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)" } }, h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, paddingInlineEnd: 30 } }, h("strong", null, "当前任务"), null), h("ul", { style: { paddingInlineStart: 22, margin: "6px 0 0", display: "grid", gap: 6 } }, props.tasks.map((task, i) => h("li", { key: i, style: { minWidth: 0, lineHeight: 1.55, whiteSpace: "pre-wrap", overflowWrap: "anywhere", paddingInlineEnd: 4 } }, task)))) : null, layout.queued.length ? h("details", { className: "dms-waitlist" }, h("summary", { className: "dms-waitlist__title" }, "候位成员（" + layout.queued.length + "）"), h("ul", { className: "dms-waitlist__list" }, layout.queued.map((a) => {
       const mentor = a.mentorId && nameOfMember(view, a.mentorId, view.selfId);
-      return h("li", { key: a.id }, h("button", { type: "button", className: "dms-waitlist__item", onClick: () => emit("openMember", a.id) }, a.name + " · " + (STATE_LABEL[a.state] || "状态未知") + (mentor ? " · 带教：" + mentor : "")));
+      return h("li", { key: a.id }, h("button", { type: "button", className: "dms-waitlist__item", onClick: () => emit("openMember", a.id) }, a.name + (modelLabel(a).name ? " · " + modelLabel(a).name : "") + " · " + (STATE_LABEL[a.state] || "状态未知") + (mentor ? " · 带教：" + mentor : "") + (a.taskHint ? " · " + a.taskHint : "")));
     }))) : null, paint ? h("button", { type: "button", title: large ? "还原" : "放大工位", onClick: () => enlarge(!large), style: { position: large ? "fixed" : "absolute", top: 5, right: 5, zIndex: 10, background: "#252940", border: "2px solid #69f3c3", color: "#fff2d2", fontSize: 18, cursor: "pointer" } }, large ? "×" : "⛶") : null, h("div", { className: "dms-scroll" }, h("div", { className: "dms-frame", style: frameStyle }, paint ? h("canvas", { ref: canvas, width: 720, height: 720, "aria-hidden": true, style: { position: "absolute", inset: 0, width: "100%", height: "100%", imageRendering: "pixelated" } }) : layer(sc.bg), h("div", { className: "dms-actors", style: { zIndex: 1 } }, actorEls), paint ? null : layer(sc.fg), h("div", { className: "dms-screens", "aria-hidden": "true" }, monEls), h("div", { className: "dms-fx", "aria-hidden": "true" }, fxEls, exchangePapers), h("div", { className: "dms-labels" }, labelEls, fileEls, hotspots, popover, bubbleEls, liveBubbleEls))));
   };
 }
@@ -13493,7 +13865,7 @@ var SCENE_VERSION = VERSION;
 // client/dumate-scene/src/avatar.mjs
 var runCache = new Map;
 function rectsFor(look) {
-  const key = look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0);
+  const key = look.key + "|" + look.hairStyle + "|" + (look.glasses ? 1 : 0) + "|" + (look.faceStyle || "") + "|" + (look.accent || "") + "|" + (look.faceStyle === "calm" ? look.hairLight : "");
   if (runCache.has(key))
     return runCache.get(key);
   const pal = paletteOf(look);
@@ -13513,6 +13885,9 @@ function createAvatar(React) {
     const look = lookOf(member);
     const data = rectsFor(look);
     const name = member && member.name ? String(member.name) : "成员";
+    const brand = brandFor(member && member.modelName);
+    const label = modelLabel(member);
+    const title = [name, label.name, member?.modelName, member?.taskHint].filter(Boolean).join(" · ");
     const rects = data.out.map((r) => h("rect", { key: r.key, x: r.x, y: r.y, width: r.w, height: 1, fill: r.fill }));
     return h("svg", {
       className: "dms-avatar",
@@ -13521,9 +13896,11 @@ function createAvatar(React) {
       height: size,
       shapeRendering: "crispEdges",
       role: "img",
-      "aria-label": name + " 的头像",
+      "aria-label": title + " 的头像",
+      "data-brand": brand,
+      title,
       style: { display: "block", flex: "none", imageRendering: "pixelated" }
-    }, h("rect", { x: 0, y: 0, width: BUST, height: BUST, fill: data.bg }), h("rect", { x: 0, y: 0, width: BUST, height: 1, fill: data.ring, opacity: 0.9 }), h("rect", { x: 0, y: BUST - 1, width: BUST, height: 1, fill: data.ring, opacity: 0.55 }), ...rects);
+    }, h("rect", { x: 0, y: 0, width: BUST, height: BUST, fill: data.bg }), h("rect", { x: 0, y: 0, width: BUST, height: 1, fill: data.ring, opacity: 0.9 }), h("rect", { x: 0, y: BUST - 1, width: BUST, height: 1, fill: data.ring, opacity: 0.55 }), ...rects, h("title", null, title), pixels[brand] && size >= 28 ? h("g", null, h("rect", { x: 11, y: 11, width: 5, height: 5, fill: "#fff" }), h("image", { href: pixels[brand], x: 11, y: 11, width: 5, height: 5 })) : null);
   };
 }
 
@@ -13533,6 +13910,14 @@ var dumateScene = { VERSION, createScene, createAvatar };
 var dumate_scene_default = dumateScene;
 
 return module.exports})()});
+  function runStrip(h,r,open){
+    const values=r.series.map(x=>x[0]),nums=values.filter(Number.isFinite),lo=Math.min(...nums),hi=Math.max(...nums)
+    const label=r.phase.includes('RMSE')?'RMSE':'Loss',status={running:'运行中',stale:'停更',done:'完成',failed:'失败'}[r.state]
+    return h('button',{type:'button',onClick:open,title:'打开成果查看最近指标',style:{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'6px 10px',background:'var(--surface)',color:'inherit',border:'1px solid var(--edge)',borderRadius:8,cursor:'pointer'}},
+      h('strong',null,r.phase),`${status} ${r.step}/${r.total}`,h('progress',{max:r.total,value:r.step,style:{width:72}}),
+      label+' '+(values.at(-1)?.toPrecision(5)??'—'),h('svg',{width:96,height:24,'aria-label':label+' 最近记录'},values.map((v,i)=>v==null?null:h('circle',{key:i,cx:3+90*i/Math.max(1,values.length-1),cy:hi===lo?12:21-18*(v-lo)/(hi-lo),r:2,fill:'#23ad93'}))),
+      r.series.at(-1)?.[1]!=null?'R² '+r.series.at(-1)[1].toFixed(4):null,h('small',null,new Date(r.at).toLocaleTimeString()+' ›'))
+  }
   const R=require('react'),h=R.createElement
   // 构建产物注入的工厂局部命名空间；原始未构建入口没有该变量，必须降级为「时间未知/历程不可用」而非抛错。
   const wgr3 = typeof __wgr3Modules === 'object' && __wgr3Modules ? __wgr3Modules : null
@@ -13758,9 +14143,7 @@ function pcDeep(color) {
     return ''
   }
   function artifactMessageRef(file){
-    if(!file||typeof file!=='object')return ''
-    for(const v of [file.messageId,file.messageRef,file.msgId,file.ref,file.sourceMessageId])if(v!=null&&v!=='')return String(v)
-    return ''
+    return timelineKit?.artifactMessageRef(file)??''
   }
   function resultIndex(files,groupId,blind,query,source){
     const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -13819,6 +14202,7 @@ function pcDeep(color) {
   }
   const roomStyle=`
   .room5{container-type:inline-size;color-scheme:dark;--mint:#71e4c4;--muted:#adb6c7;--edge:#30343e;--paper:#1e2129;line-height:1.55;scrollbar-width:thin;scrollbar-color:#464d5a transparent}
+  .room5,.room5 .wg-stage,.room5 .wgb-scroll{scrollbar-gutter:stable;min-width:0}
   .room5 :is(button,summary,select){cursor:pointer}.room5 :focus-visible{outline:2px solid var(--mint);outline-offset:2px}
   .room5 .r-head{display:flex;align-items:center;gap:12px;padding:16px 20px 6px}.room5 .r-info{min-width:0;flex:1}.room5 .r-info b{display:block;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fafaff}
   .room5 .r-info small{display:flex;flex-wrap:wrap;gap:0 12px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.room5 .r-info small span:first-child{color:var(--mint)}
@@ -13837,6 +14221,7 @@ function pcDeep(color) {
   .room5 .wgs :is(button,input,select,.wgs-item){background:#202731;color:#edf0f5;border-color:#3e4855}
   .room5 .r-head{position:relative}.room5 .r-head .r-switch{position:static}.room5 .r-switch .r-menu{right:10px;max-width:calc(100% - 20px)}
   .room5 .r-recap{flex:none;white-space:nowrap;padding:5px 8px;min-height:32px;font:inherit;font-size:13px;color:var(--mint);background:var(--paper);border:1px solid var(--edge);border-radius:8px}.room5 .r-recap:hover{border-color:var(--mint)}
+  .room5 .r-recap[data-pending]::after{content:'待处理 ' attr(data-pending);display:block;color:#ffd18b;font-size:12px}
   .room5 .r-info .r-code{overflow-wrap:anywhere;min-width:0;font-family:monospace}
   .room5 .wgb button.r-file{display:flex;gap:12px;align-items:center;width:min(390px,100%);background:var(--paper);padding:12px;border-radius:10px;text-align:left}.room5 .r-file b{overflow-wrap:anywhere;flex:1}.room5 .r-file small{color:var(--mint);flex:none}
   @container(max-width:420px){.room5 .r-head{padding:10px 10px 2px;gap:6px}.room5 .r-icon{display:none}.room5 .r-tabs{padding:0 10px;justify-content:space-between;gap:6px}.room5 .r-info b{font-size:15px}.room5 .wgcl-list{padding:8px 0}.room5 .wgcl-group{gap:7px}.room5 .r-member>div+div,.room5 .r-member details{margin-left:0}}
@@ -14618,12 +15003,16 @@ function MathFlow({sid,sidebar}) {
     if(m.short===m.text)return m.short
     return h('details',null,h('summary',{style:{cursor:'pointer'}},m.short),h('div',{style:{marginTop:8,borderTop:'1px solid #ffffff30',paddingTop:8}},m.text))
   }
-  function rank(list,c,by,root,now){
+  function rank(list,c,by,root,now,blocks){
     return list.map(m=>{
       const live=m.observedBusy??!!(m.busy||by[m.sid]?.running),tasks=(c?.tasks||[]).filter(t=>t.ownerId===m.sid)
       const task=tasks.find(t=>t.state==='执行中')||tasks[0]
-      const events=(c?.chat||[]).filter(e=>e.sid===m.sid&&e.kind!=='user')
-      const block=events.findLast(e=>e.kind==='block'&&!events.some(x=>x.at>e.at&&['progress','done'].includes(x.kind)&&(!e.taskId||e.taskId===x.taskId||!x.taskId&&tasks.length<=1))&&!c.tasks?.some(t=>t.id===e.taskId&&['已交付','已验收'].includes(t.state)))
+      const events=(c?.chat||[]).filter(e=>e?.sid===m.sid&&e.kind!=='user'&&[e.root,e.groupId].every(k=>k==null||k===root))
+      let block=blocks?.get(m.sid),resumed=-Infinity
+      for(const e of events){
+        if(['progress','done'].includes(e.kind))resumed=Math.max(resumed,e.at||0)
+      }
+      for(const e of events)if(e.kind==='block'&&!e.taskId&&e.at>=resumed&&(!block||block.at<=e.at))block=e
       const last=Math.max(m.last||0,m.at||0,events.at(-1)?.at||0)
       const stale=live&&last>0&&now-last>=300000
       const stopped=events.findLast(interruption)
@@ -14837,12 +15226,24 @@ function MathFlow({sid,sidebar}) {
       h('fieldset',{disabled:pending},kids))
   }
   const drafts=new Map()
+  function HistoryDisclosure({style,renderHistory}){
+    const [open,setOpen]=R.useState(false)
+    return h('details',{style,onToggle:e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open)}},
+      h('summary',{style:{cursor:'pointer',color:'var(--mint)'}},'任务历程'),open?renderHistory():null)
+  }
   function Thread({g,by,sidebar,choose,switcher}){
     const sid=g.sid,[rawSnap,set]=R.useState({}),[notice,tell]=R.useState(''),[sending,lock]=R.useState(false),[draft,edit]=R.useState(drafts.get(sid)||''),[picker,pick]=R.useState(false),[tick,refresh]=R.useState(0),log=R.useRef(null),follow=R.useRef(true),busy=R.useRef(false)
     const [officeSync,resetOfficeSync]=R.useState(0)
     const source=rawSnap&&rawSnap.sid===sid?rawSnap:{}
-    const links=source.t?.professional?.blind?[]:source.t?.links||[]
-    const snap=source.c&&links.length?{...source,c:{...source.c,chat:[...(source.c.chat||[]),...links].sort((a,b)=>a.at-b.at)}}:source
+    const inRoom=m=>m&&typeof m==='object'&&!timelineKit?.isExplicitForeign(m,sid)
+    // 群头、白板、工位与原文定位共用同一份群内记录，保留事件对象供点击时核对。
+    const snap=R.useMemo(()=>{
+      if(!source.c)return source
+      const links=source.t?.professional?.blind?[]:source.t?.links||[]
+      const chat=(source.c.chat||[]).filter(inRoom)
+      if(links.length){chat.push(...links.filter(inRoom));chat.sort((a,b)=>a.at-b.at)}
+      return {...source,c:{...source.c,chat,tasks:(source.c.tasks||[]).filter(inRoom)}}
+    },[source,sid])
     const mounted=R.useRef(true),snapRef=R.useRef(snap);snapRef.current=snap
     R.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
     R.useEffect(()=>{
@@ -14911,18 +15312,29 @@ function MathFlow({sid,sidebar}) {
       async function load(){
         if(dead||document.hidden||loading)return
         loading=true;lastLoad=Date.now()
+        let training=false
         if(!busy.current){
           const [t,c]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),crew({action:'view'})])
           if(dead)return
           const next=snapshot({},t,c,sid,Date.now())
+          training=next.c?.experiment?.state==='running'
           misses=next.err||!next.c?Math.min(misses+1,4):0
-          if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
+          if(!busy.current)set(old=>{
+            const now=Date.now(),fresh=snapshot(old,t,c,sid,now)
+            // Keep the mounted room during short transport failures, never across access changes.
+            const transient=[t,c].some(x=>x.status==='rejected'&&(!x.reason?.status||x.reason.status>=500||[408,429].includes(x.reason.status)))
+            if(transient&&old?.sid===sid&&old.t&&old.c?.root===sid&&!old.err&&now-old.at<30000&&
+              fresh.t&&!fresh.t.professional?.blind&&!old.t.professional?.blind&&!old.c.blind&&!c.value?.blind&&
+              [t,c].every(x=>x.status!=='rejected'||!x.reason?.status||x.reason.status>=500||[408,429].includes(x.reason.status))&&
+              (!fresh.c||fresh.err)&&!(c.status==='fulfilled'&&!fresh.c))return old
+            return {...fresh,officeSync}
+          })
           // Fetch supplemental status only after the authoritative response. A slow
           // harness request must never hold back the room's first render.
           loadHarness()
         }
         loading=false
-        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy?1500:8000
+        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy||training?1500:8000
         again=false
         if(!dead&&!document.hidden)timer=setTimeout(load,wait)
       }
@@ -14933,11 +15345,12 @@ function MathFlow({sid,sidebar}) {
     const [page,view]=R.useState(homePage)
     const recap=R.useRef(null),[jump,requestJump]=R.useState(null)
     R.useEffect(()=>{
+      if(jump&&(page!=='流程'||jump.sid!==sid)){requestJump(null);return}
       const target=recap.current
       if(jump?.sid!==sid||target?.dataset.recapGroup!==sid)return
       target.parentElement.scrollTop=0
       target.focus({preventScroll:true})
-    },[jump])
+    },[jump,page,sid])
     const saved=snap.t?.history,items=saved?.root===sid?saved.items:[]
     const roster=items.filter(x=>x.kind==='member'),goal=items.findLast(x=>x.kind==='state'),start=items.find(x=>x.task===goal?.task&&x.kind==='start')
     const key='workgroup:last:'+sid
@@ -14968,9 +15381,12 @@ function MathFlow({sid,sidebar}) {
     }
     const name=id=>titles.get(id)||'成员 '+String(id).slice(-4)
     const milestones=items.filter(x=>x.kind!=='reply').map(x=>({...x,sid:x.kind==='member'?x.sid:sid,kind:'progress',text:(x.kind==='member'?'派工 · '+(members.get(x.sid)?.name||x.sid.slice(-6))+'｜职责：':x.kind==='start'?'收到任务 · ':'')+x.text+(x.kind==='state'?' · '+(items.find(y=>y.kind==='start'&&y.task===x.task)?.text||''):'' )}))
-    const rows=digest(snap.t?.messages||[],[...(snap.c?.chat||[]),...milestones],sid)
-    const interruptions=(snap.c?.chat||[]).filter(interruption).reverse()
-    const team=rank([...members.values()],snap.c,by,sid,Date.now()),alerts=team.filter(m=>m.issue)
+    const roomMessages=(snap.t?.messages||[]).filter(inRoom),roomChat=snap.c?.chat||[]
+    const updatesInRoom=[...roomChat,...milestones.filter(inRoom)]
+    const rows=digest(roomMessages,updatesInRoom,sid)
+    const interruptions=roomChat.filter(interruption).reverse()
+    const recapSummary=wgr3?.taskBoard?.boardSummary?.(snap.c,sid)
+    const team=rank([...members.values()],snap.c,by,sid,Date.now(),recapSummary?.blocks),alerts=team.filter(m=>m.issue)
     for(const m of team)m.steps=m.sid===sid&&goal&&(!m.plan?.length||goal.phase==='complete'&&!m.live)?{text:'最近目标 · '+goal.text,n:0,list:[]}:progress(m)
     function inspectMember(id){if(page!=='成员')filterMembers('');view('成员');show(page==='成员'&&id===focus?'':id)}
     function remark(id){if(!pro?.blind)editName({id,group:sid,value:name(id)})}
@@ -15011,7 +15427,7 @@ function MathFlow({sid,sidebar}) {
     const groupTime=projectTimeFor(sid,sid,by,snap.t,snap.c,timeNow)
     const groupRunning=runningCountOf(g,by)
     const memberTime=id=>projectTimeFor(id,sid,by,snap.t,snap.c,timeNow)
-    const timelineSource=[...(snap.t?.messages||[]),...(snap.c?.chat||[]),...milestones]
+    const timelineSource=[...roomMessages,...updatesInRoom]
     const seenTimeline=new Set(),timelineMessages=[]
     for(const m of timelineSource){
       if(!m||typeof m!=='object')continue
@@ -15019,19 +15435,20 @@ function MathFlow({sid,sidebar}) {
       if(mid){if(seenTimeline.has(mid))continue;seenTimeline.add(mid)}
       timelineMessages.push(m)
     }
-    const timelineTasks=(()=>{
-      const map=new Map(),order=[]
+    function renderHistory(){
+      if(!Timeline)return h('div',{role:'status','data-timeline-unavailable':''},'历程组件未注入：当前为未构建入口，无法加载时间线；请使用构建产物。')
+      const map=new Map()
       for(const t of [...(snap.t?.tasks||[]),...(snap.c?.tasks||[])]){
-        if(!t||typeof t!=='object')continue
+        if(!inRoom(t))continue
         const tid=t.id??t.taskId
         if(tid==null||tid==='')continue
         const k=String(tid),prev=map.get(k)
-        if(!prev){map.set(k,{...t});order.push(k)}
-        else{const merged={...prev};for(const [mk,mv] of Object.entries(t))if(mv!==undefined&&mv!==null)merged[mk]=mv;map.set(k,merged)}
+        if(!prev)map.set(k,{...t})
+        else for(const [mk,mv] of Object.entries(t))if(mv!=null)prev[mk]=mv
       }
-      return order.map(k=>map.get(k))
-    })()
-    const timelineArtifacts=[...(snap.t?.files||[]),...(snap.t?.artifacts||[])]
+      return h(Timeline,{groupId:sid,tasks:[...map.values()],messages:timelineMessages,
+        artifacts:[...(snap.t?.files||[]),...(snap.t?.artifacts||[])],onLocate:locateMessage})
+    }
     const isLocated=m=>!!locateRef&&messageIdOf(m)===locateRef
     function locateMessage(ref){
       const key=ref==null?'':String(ref)
@@ -15098,7 +15515,7 @@ function MathFlow({sid,sidebar}) {
       h('div',{className:'r-icon','aria-hidden':true},h('i'),h('i'),h('i')),
       h('div',{className:'r-info'},h('b',{title:g.title},g.title||'未命名群'),h('small',null,
         h('span',null,groupRunning+' 人运行中'),g.code&&h('span',{className:'r-code'},'#'+g.code),h('span',{role:'status','data-group-time':''},groupTimeText(groupTime)))),
-      snap.t&&!snap.err&&!pro?.blind&&snap.c?.root===sid&&!snap.c.blind&&wgr3?.taskBoard?.TaskBoard?h('button',{type:'button',className:'r-recap',onClick:e=>{
+      snap.t&&!snap.err&&!pro?.blind&&snap.c?.root===sid&&!snap.c.blind&&wgr3?.taskBoard?.TaskBoard?h('button',{type:'button',className:'r-recap','data-pending':recapSummary?.count||undefined,onClick:e=>{
         if(snapRef.current.sid!==sid)return
         e?.currentTarget?.parentElement.querySelector('.r-switch[open]')?.removeAttribute('open')
         view('流程');requestJump({sid})
@@ -15113,7 +15530,8 @@ function MathFlow({sid,sidebar}) {
     const roomGroupId=String(room?.group?.id??room?.groupId??sid)
     const roomProjectId=room?.project?.id??room?.projectId??null
     const memberPanelNode=MemberPanel?h(MemberPanel,{key:sid+':members',groupId:roomGroupId,projectId:roomProjectId,members:room?.bound===false?[]:(room?.members||[]).map(m=>aliases.has(m.sid)?{...m,name:name(m.sid)}:m),tasks:room?.bound===false?[]:snap.c?.tasks||[],onLocate:memberId=>{
-      const hit=[...(snap.c?.chat||[]),...(snap.t?.messages||[])].find(m=>m&&String(m.sid)===String(memberId)&&messageIdOf(m))
+      const authored=m=>String(m.sid)===String(memberId)&&messageIdOf(m)
+      const hit=roomChat.find(authored)||roomMessages.find(authored)
       if(hit)locateMessage(messageIdOf(hit))
       else{setLocateNote('未找到该成员可定位的原消息');view('成员')}
     }}):null
@@ -15199,7 +15617,14 @@ function MathFlow({sid,sidebar}) {
         })):h('small',{style:{color:'var(--muted)'}},'暂无外部成员'),
         hx?.data?.scope==='selected'&&!hx.data.selected.length?h('small',{style:{display:'block',marginTop:6,color:'var(--muted)'}},'暂未指定成员；需要时可勾选，切换其他范围无需选择。'):null)
     if(page==='流程'){
-      const board=h('article',{'aria-label':'任务白板',ref:recap,tabIndex:-1,'data-recap-group':sid},wgr3?.taskBoard?.TaskBoard?h(wgr3.taskBoard.TaskBoard,{key:sid,R,sid,crew:snap.c,name,brief:wgr3.office.workBrief}):'任务白板暂不可用',
+      const onBlock=event=>{
+        const current=snapRef.current
+        if(current?.sid!==sid||current.err||current.c?.root!==sid||current.c.blind||current.t?.professional?.blind)return
+        if(!current.c.chat?.includes(event))return setLocateNote('卡点记录已更新，请重新打开任务')
+        locateMessage(messageIdOf(event))
+      }
+      const focusId=jump?.sid===sid?jump.taskId:undefined
+      const board=h('article',{'aria-label':'任务白板',ref:recap,tabIndex:-1,'data-recap-group':sid},wgr3?.taskBoard?.TaskBoard?h(wgr3.taskBoard.TaskBoard,{key:sid,R,sid,crew:snap.c,name,brief:wgr3.office.workBrief,onBlock,focusId,onBack:()=>requestJump({sid})}):'任务白板暂不可用',
         !readOnly&&review,!readOnly&&h('details',{style:{marginTop:8}},h('summary',null,'外部成员管理'),hxMembersNode))
       return shell(readOnly?h('div',{style:sheet},board,h('p',null,'只读模式 · 可管理本机模板，连接工作群服务后可应用。'),h(UniversalFlow,{key:sid,sid,crew:{},team,plan:{},name})):h(ProjectFlow,{key:sid,sid,sidebar,board,plan:snap.c.plan,kind:pro?.kind,crew:snap.c,team,name,applyTemplate:flow=>submitCrew({action:'flow',flow})}))
     }
@@ -15208,9 +15633,11 @@ function MathFlow({sid,sidebar}) {
       // Isolate the read-only first frame so the first real snapshot still replays as history.
       const officeReady=source.officeSync===officeSync
       const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused||pro?.paused,blind:!!(current?.blind||pro?.blind),err:source.err,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current||page==='工位'&&!officeReady,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
-        focusMessageId:locateRef,board:wgr3.office.boardTasks(team,current,sid),
+        focusMessageId:locateRef,experiment:officeReady&&current?.root===sid&&!current.blind&&!pro?.blind?current.experiment:null,board:pro?.blind?[]:wgr3.office.boardTasks(team,current,sid),
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
+          modelName:pro?.blind||current?.blind?'':String(m.model||m.route||current?.members?.find(x=>x.sid===m.sid)?.route||'').split('/').pop(),
+          modelTask:current?.tasks?.find(t=>t.ownerId===m.sid&&t.state==='执行中')?.title||m.focus||'',
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
           state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
@@ -15218,13 +15645,14 @@ function MathFlow({sid,sidebar}) {
         const active=snapRef.current
         if(!active||active.sid!==sid||active.err||active.t?.professional?.blind||active.c?.root!==sid||active.c.blind||active.c.paused||
           !wgr3.taskBoard?.boardRows(active.c,sid).some(t=>t.id===id))return false
-        view('流程');requestJump({sid});return true
+        view('流程');requestJump({sid,taskId:id});return true
       }
       const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,openTask,send:bridgeSend,discussionTask:bridgeDiscussionTask,
         openFile:id=>{selectFile(id);view('成果')}}
       // Remount on a manual resync so the next authoritative snapshot is a quiet baseline.
       const sceneKey=current&&(page!=='工位'||officeReady)?sid:'loading:'+sid
-      return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
+      return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{className:'wg-stage',style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
+        snapshot.experiment?runStrip(h,snapshot.experiment,ops.openCabinet):null,
         h(WGRoom,{key:sceneKey,snapshot,ops,page})))
     }
     if(page==='工位'&&Office){
@@ -15294,14 +15722,14 @@ function MathFlow({sid,sidebar}) {
         hxMembersNode,room?.bound===false?h('small',null,'未绑定员工目录 · 显示会话成员'):pro?.blind?null:h('details',null,h('summary',null,'员工档案与任务记录'),memberPanelNode)))
     }
     if(page==='成果'){
-      const records=h(R.Fragment,null,pro?.blind?null:h('details',{key:'trace:'+sid,style:{...tile,marginTop:12}},
-        h('summary',{style:{cursor:'pointer',color:'var(--mint)'}},'任务历程'),
-        Timeline?h(Timeline,{groupId:sid,tasks:timelineTasks,messages:timelineMessages,artifacts:timelineArtifacts,onLocate:locateMessage}):h('div',{role:'status','data-timeline-unavailable':''},'历程组件未注入：当前为未构建入口，无法加载时间线；请使用构建产物。')),review)
+      const records=h(R.Fragment,null,pro?.blind||snap.c?.blind?null:h(HistoryDisclosure,{key:'trace:'+sid,style:{...tile,marginTop:12},renderHistory}),review)
       if(ArtifactPanel)return shell(h('div',{style:sheet},
         artifactPanelNode,
         h('div',{role:'status'},notice),
         records))
-      return shell(h('div',{style:sheet},preview&&!pro?.blind?h('div',{style:tile},btn('关闭预览',()=>displayFile(null)),preview.src?h('img',{src:preview.src,style:{width:'100%'},alt:'成果预览'}):h('pre',{style:{whiteSpace:'pre-wrap'}},preview.text)):null,h('h3',null,'交付文件 · '+files.length),files.length?rowsTable(['文件 / 版本','负责人','大小','操作'],files.map(f=>[h('details',null,h('summary',null,f.name),f.path,btn('预览',()=>openFile(f)),!readOnly&&!pro?.blind?btn('附到会议室',()=>{choose(sid);update(draft+' 附件：'+f.path.replaceAll('@','＠')+' ');view('会议室')}):null,' · '+(f.version||'当前版本')),name(f.sid),Math.ceil(f.size/1024)+' KB',btn('复制路径',async()=>{try{await navigator.clipboard.writeText(f.path);tell('路径已复制')}catch{tell('请展开文件名复制路径')}})])):'暂无可核实的交付文件',h('div',{role:'status'},notice),records))
+      const run=!pro?.blind&&!current?.blind&&current?.experiment
+      const panel=run?h('section',{style:tile},h('strong',null,run.phase+' · '+({running:'运行中',failed:'失败',done:'完成',stale:'超过两分钟未更新'})[run.state]),h('p',null,`进度 ${run.step}/${run.total} · 更新 ${new Date(run.at).toLocaleTimeString()}`),h('progress',{value:run.step,max:run.total,style:{width:'100%'}}),h('p',null,'待跑：'+(run.pending.join('、')||(run.step===run.total?'无':'未上报'))),rowsTable(['最近上报',run.phase.includes('RMSE')?'验证 RMSE':'Loss','R²'],run.series.slice(-8).reverse().map(([loss,r2],i)=>[i?'前 '+i+' 次':'最新',String(loss??'—'),String(r2??'—')]))):null
+      return shell(h('div',{style:sheet},panel,preview&&!pro?.blind?h('div',{style:tile},btn('关闭预览',()=>displayFile(null)),preview.src?h('img',{src:preview.src,style:{width:'100%'},alt:'成果预览'}):h('pre',{style:{whiteSpace:'pre-wrap'}},preview.text)):null,h('h3',null,'交付文件 · '+files.length),files.length?rowsTable(['文件 / 版本','负责人','大小','操作'],files.map(f=>[h('details',null,h('summary',null,f.name),f.path,btn('预览',()=>openFile(f)),!readOnly&&!pro?.blind?btn('附到会议室',()=>{choose(sid);update(draft+' 附件：'+f.path.replaceAll('@','＠')+' ');view('会议室')}):null,' · '+(f.version||'当前版本')),name(f.sid),Math.ceil(f.size/1024)+' KB',btn('复制路径',async()=>{try{await navigator.clipboard.writeText(f.path);tell('路径已复制')}catch{tell('请展开文件名复制路径')}})])):'暂无可核实的交付文件',h('div',{role:'status'},notice),records))
     }
     const taskText=lead.focus||lead.tasks.find(t=>t.state==='执行中')?.title||lead.summary||g.title
     const returned=htasks.filter(t=>t.status==='已打回').length

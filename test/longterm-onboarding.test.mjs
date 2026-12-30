@@ -139,6 +139,13 @@ test('跨群方法仅分享核验后的方法，同员工和 Profile 隔离、�
   assert.equal(createEmployeeMethodIndex({ root, profileId: 'profile-a' }).list(emp, '抽样')[0].id, out.id);
   const onboard = service.buildOnboarding({ ...next, requirement: '数据抽样', text: '抽样' });
   assert.deepEqual(onboard.experienceRefs.map(x => x.id), [out.id]);
+  assert.equal(onboard.experienceRefs[0].verifiedTasks,1);
+  const another={employeeId:emp,groupId:'other-group',experienceId:'second',eventId:'proof-two',method};
+  assert.equal(index.publishVerified(another).verifiedTasks,2);
+  assert.equal(index.publishVerified(another).verifiedTasks,2);
+  assert.equal(createEmployeeMethodIndex({root,profileId:'profile-a'}).list(emp,'抽样')[0].verifiedTasks,2);
+  assert.equal(index.revokeOriginVerified(emp,'other-group','second').affected,1);
+  assert.equal(index.list(emp,'抽样')[0].verifiedTasks,1);
   assert.ok(onboard.experienceText.includes('先对比数据分布') && !onboard.experienceText.includes('项目原文'));
   assert.equal(service.invalidate(record.id, scope).ok, true);
   assert.equal(index.list(emp, '抽样').length, 0);

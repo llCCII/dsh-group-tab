@@ -5,7 +5,7 @@ import {
 } from './geometry.mjs'
 import { VERSION, periodOf, PERIOD_LABEL } from './theme.mjs'
 import {
-  lookOf, poseAsset, paletteOf, hashId, SPRITE_W, SPRITE_H, LIE_W, LIE_H,
+  lookOf, poseAsset, paletteOf, hashId, modelLabel, SPRITE_W, SPRITE_H, LIE_W, LIE_H,
 } from './people.mjs'
 import { computeLayout, nameOfMember } from './layout.mjs'
 import { buildScenery } from './scenery.mjs'
@@ -231,6 +231,7 @@ function buildActorViews(engine, layout, view, t, reduced, period, cs, gagMap) {
 
     views.push({
       id: a.id, actor: a, member: m, name: a.name, look, state, hidden: false, x, y, w, h, lie,
+      modelName:a.modelName,modelNumber:a.modelNumber,modelBrand:a.modelBrand,taskHint:a.taskHint,
       pose, frames, ghost, animated, opacity, flags, source,
       progress: progressOf(m, state),
       gagActive: !!(flags.gag),
@@ -267,6 +268,7 @@ export function createScene(React,paint) {
 
   function spriteEntry(pose, look) {
     const key = pose + '|' + look.key + '|' + look.hairStyle + '|' + (look.glasses ? 1 : 0)
+      + '|' + (look.faceStyle || '') + '|' + (look.accent || '') + '|' + (look.faceStyle === 'calm' ? look.hairLight : '')
     let entry = rectCache.get(key)
     if (entry) return entry
     const asset = poseAsset(pose, look)
@@ -321,8 +323,8 @@ export function createScene(React,paint) {
       if(!paint||!canvas.current)return
       const c=canvas.current.getContext('2d')
       c.setTransform(2,0,0,2,0,0)
-      paint(c,360,[],0,0,null,props.tasks?.length?['见上方任务清单']:[],{period,desks,seatIds:layout.seatsTaken,guests:new Set(layout.actors.filter(a=>a.kind==='bench').map(a=>a.benchIndex))})
-    },[period,layout,props.tasks])
+      paint(c,360,[],0,0,null,props.tasks??[],{experiment:props.experiment,period,desks,seatIds:layout.seatsTaken,guests:new Set(layout.actors.filter(a=>a.kind==='bench').map(a=>a.benchIndex))})
+    },[period,layout,props.tasks,props.experiment])
     React.useEffect(()=>{
       if(!large)return
       const key=e=>{if(e.key==='Escape')enlarge(false)}
@@ -602,12 +604,14 @@ export function createScene(React,paint) {
       return () => clearTimeout(id)
     }, [bubbleKey])
 
-    // 尺寸 → 缩放
-    React.useEffect(() => {
+    // 在首次绘制前量好工位，避免加载快照重新挂载时闪回 720px。
+    const useMeasure = React.useLayoutEffect || React.useEffect
+    useMeasure(() => {
       const el = rootRef.current
       if (!el) return undefined
       const measure = () => {
-        const cw = el.clientWidth || 720
+        const cw = el.clientWidth
+        if (!cw) return
         const stageW = Math.max(paint?(Array.isArray(officeEvents)?1:320):MIN_STAGE_W, Math.min(cw, 720 * MAX_SCALE))
         const s = Math.round((stageW / 720) * 1000) / 1000
         setScale((prev) => (Math.abs(prev - s) > 0.002 ? s : prev))
@@ -660,14 +664,16 @@ export function createScene(React,paint) {
     const stageAria = `像素办公室场景 · ${PERIOD_LABEL[period]}${reducedMotion ? ' · 低动效' : ''}`
 
     const actorEls = visible.map((v) => {
-      const { id, name, look, x, y, w: spriteW, h: spriteH, opacity, flags, state } = v
+      const { id, name, look, x, y, w: spriteW, h: spriteH, opacity, flags, state, modelName, taskHint } = v
       const cls = 'dms-actor' + (flags.petrified ? ' dms-actor--petrified' : '')
       const member = v.member
       const isFixed = v.actor.kind === 'fixed'
       const roleDesc = isFixed
         ? (member.role ? String(member.role) : (SEATS[v.actor.seat] ? SEATS[v.actor.seat].key : ''))
         : member.benchPriority === 1 ? 'PPT 主管' : v.actor.kind === 'intern' ? `实习生${v.actor.mentorId ? '，跟随' + (nameOfMember(view, v.actor.mentorId, view.selfId) || '带教者') : ''}` : '临时成员'
-      const label = `${name}，${roleDesc}，${STATE_LABEL[state] || state}${member.task ? '，任务：' + member.task : ''}，点击查看成员`
+      const task = taskHint || member.task
+      const model = modelName || modelLabel(member).name
+      const label = `${name}，${roleDesc}${model ? '，模型：' + model : ''}，${STATE_LABEL[state] || state}${task ? '，任务：' + task : ''}，点击查看成员`
       const seated=paint&&!v.encounter?.move&&(v.actor.place==='seat'||(v.actor.kind==='bench'&&v.actor.place==='overflow'))
       const k=paint?(seated?1.52:v.actor.kind==='intern'?1.2:1.4):1
       const style = { left: px(x), top: py(y), width: pw(spriteW*k), height: ph(spriteH*k), opacity, zIndex: Math.round(y),pointerEvents:'auto' }
@@ -679,6 +685,8 @@ export function createScene(React,paint) {
       return h('button', {
         key: 'actor-' + id, type: 'button', className: cls, style,
         'data-member': id, 'data-state': state, 'data-pose': v.pose,
+        'data-model-brand': v.modelBrand || look.modelBrand,
+        'data-model-number': v.modelNumber,
         'data-posture': seated||v.actor.place==='bench'?'seated':v.actor.kind==='intern'?'assistant':v.actor.place,
         'data-encounter':v.encounter?.role,'data-encounter-phase':v.encounter?.phase,
         'aria-label': label, title: label,
@@ -688,7 +696,7 @@ export function createScene(React,paint) {
 
     const labelEls = []
     for (const v of visible) {
-      const { id, name, look, x, y, state } = v
+      const { id, name, look, x, y, state, modelName, taskHint } = v
       const above = !paint && y > 372
       const labelStyle = above
         ? { left: px(x), top: py(y - 44), '--plate': look.accent, transform: 'translate(-50%, -100%)' }
@@ -697,6 +705,7 @@ export function createScene(React,paint) {
         const fixed=v.actor.place==='seat'
         labelStyle.maxWidth=pw(fixed?152:86)
         labelStyle.fontSize=fixed?'1.3em':'1em'
+        if (taskHint) labelStyle.maxWidth = pw(fixed ? 184 : 132)
         if(fixed)labelStyle.top=ph(floorY(y)+(v.actor.seat===0?9:20))
       }
       const settled=v.encounter?.move&&(v.encounter.phase==='transfer'||v.encounter.phase==='speak')
@@ -732,8 +741,11 @@ export function createScene(React,paint) {
           style:paint?{width:'calc(62 * var(--u))',height:'calc(6 * var(--u))'}:undefined }, h('span', { className: 'dms-prog__fill', style: widthStyle }))
       }
       const plateChildren = [h('span', { key: 'dot', className: 'dms-plate__dot' }), h('span', { key: 'nm' }, name)]
+      const model = modelName || modelLabel(v.member).name
+      if (model || v.member.modelName) plateChildren.push(h('span', { key: 'model', className: 'dms-plate__model', title: v.member.modelName || model }, v.modelBrand==='generic'?String(v.member.modelName||'').slice(0,10)+' '+(v.modelNumber||''):model.replace(/^openai/,'GPT').replace(/^deepseek/,'鲸鱼娘')))
       if(paint&&prog?.mode==='determinate')plateChildren.push(h('span',{key:'pct',style:{color:'#86ead3',fontSize:'.86em'}},Math.round(prog.value*100)+'%'))
       if (reducedMotion) plateChildren.push(h('span', { key: 'st', className: 'dms-plate__state' }, STATE_LABEL[state] || state))
+      const taskLine = taskHint ? h('span', { key: 'task', className: 'dms-plate__sub', title: taskHint, style: paint ? { maxWidth: pw(120) } : undefined }, taskHint) : null
       const tags = []
       if (state === 'blocked') {
         tags.push(h('button', {
@@ -749,10 +761,11 @@ export function createScene(React,paint) {
       labelEls.push(h('div', { key: 'lab-' + id, className: 'dms-actorlabel', 'data-actor-label':id, 'data-encounter-label':settled?'visitor':undefined, style: labelStyle },
         elapsed?h('span',{style:{display:'flex',alignItems:'center',justifyContent:'center',gap:3}},progEl,timeTag):progEl,
         h('button', {
-          type: 'button', className: 'dms-plate', 'data-state': state,title:name,
-          'aria-label': `${name}，${STATE_LABEL[state] || state}，点击查看成员`,
+          type: 'button', className: 'dms-plate', 'data-state': state,title:name + (model ? ' · ' + model : '') + (taskHint ? '\n' + taskHint : ''),
+          'aria-label': `${name}，${model ? '模型：' + model + '，' : ''}${STATE_LABEL[state] || state}${taskHint ? '，任务：' + taskHint : ''}，点击查看成员`,
           onClick: () => emit('openMember', v.member.id),
         }, ...plateChildren),
+        taskLine,
         tags.length ? h('div', { className: 'dms-tags' }, tags) : null,
       ))
       // 休息区刷手机成员：查岗热区（点手机藏起来，不发宿主请求）
@@ -827,7 +840,7 @@ export function createScene(React,paint) {
 
     // 交互热点：会议室门、投影、未读灯
     const hotspots = []
-    if(paint)for(const [title,x,y,w,hgt,click] of [['任务白板',300,12,316,70,props.openBoard],['打开会议室',306,90,390,100,()=>emit('openChat','meeting')],['成果柜',570,245,130,32,props.openCabinet],['复审收件盘',566,492,138,42,props.openBoard]])hotspots.push(h('button',{type:'button',key:title,className:'dms-hot',title:title==='任务白板'&&props.tasks?.length?props.tasks.join('\n'):title,'aria-label':title,onClick:click,style:{left:px(x),top:ph(y),width:pw(w),height:ph(hgt)}}))
+    if(paint)for(const [title,x,y,w,hgt,click] of [['任务白板',300,6,400,80,props.openBoard],['打开会议室',306,90,390,100,()=>emit('openChat','meeting')],['成果柜',570,245,130,props.experiment?240:32,props.openCabinet],['复审收件盘',566,492,138,42,props.openBoard]])hotspots.push(h('button',{type:'button',key:title,className:'dms-hot',title:title==='任务白板'&&props.tasks?.length?props.tasks.join('\n'):title,'aria-label':title,onClick:click,style:{left:px(x),top:ph(y),width:pw(w),height:ph(hgt)}}))
     hotspots.push(h('button', {
       key: 'hot-door', type: 'button', className: 'dms-hot',
       style: { left: px(DOORS.meeting.x - 2), top: py(DOORS.meeting.y - 6), width: pw(DOORS.meeting.w + 4), height: ph(18) },
@@ -838,7 +851,7 @@ export function createScene(React,paint) {
       style: { left: px(FURNITURE.meetingScreen.x), top: py(FURNITURE.meetingScreen.y), width: pw(FURNITURE.meetingScreen.w), height: ph(FURNITURE.meetingScreen.h) },
       'aria-label': '打开群聊：会议室投影', onClick: () => emit('openChat', 'meeting'),
     }, h('span', { className: 'dms-hot__tip', 'aria-hidden': 'true' }, '点投影打开群聊')))
-    {
+    if (!paint) {
       const lmp = FURNITURE.unreadLamp
       const on = view.unread > 0
       const lampSvg = h('svg', { viewBox: '0 0 18 26', width: '100%', height: '100%', shapeRendering: 'crispEdges', 'aria-hidden': 'true', style: { display: 'block' } },
@@ -954,15 +967,15 @@ export function createScene(React,paint) {
       'data-version': SCENE_VERSION,
       role: 'group', 'aria-label': stageAria,
     },
-      paint&&props.tasks?.length?h('section',{'aria-label':'当前任务清单',style:{boxSizing:'border-box',width:'100%',minWidth:0,maxWidth:900,margin:'0 auto 8px',padding:'8px 10px',border:'1px solid #57958a',borderRadius:8,background:'#223849',color:'#ffefd4'}},
-        h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,paddingInlineEnd:30}},h('strong',null,'当前任务'),props.openBoard?h('button',{type:'button',onClick:props.openBoard,style:{color:'inherit',background:'#285753',border:'1px solid #84cab3',borderRadius:4,padding:'2px 7px'}},'查看流程'):null),
+      paint&&props.tasks?.length?h('section',{'aria-label':'当前任务清单',style:{boxSizing:'border-box',position:'absolute',width:1,height:1,overflow:'hidden',clipPath:'inset(50%)'}},
+        h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,paddingInlineEnd:30}},h('strong',null,'当前任务'),null),
         h('ul',{style:{paddingInlineStart:22,margin:'6px 0 0',display:'grid',gap:6}},props.tasks.map((task,i)=>h('li',{key:i,style:{minWidth:0,lineHeight:1.55,whiteSpace:'pre-wrap',overflowWrap:'anywhere',paddingInlineEnd:4}},task)))):null,
       layout.queued.length ? h('details', { className: 'dms-waitlist' },
         h('summary', { className: 'dms-waitlist__title' }, '候位成员（' + layout.queued.length + '）'),
         h('ul', { className: 'dms-waitlist__list' }, layout.queued.map((a) => {
           const mentor = a.mentorId && nameOfMember(view, a.mentorId, view.selfId)
           return h('li', { key: a.id }, h('button', { type: 'button', className: 'dms-waitlist__item', onClick: () => emit('openMember', a.id) },
-            a.name + ' · ' + (STATE_LABEL[a.state] || '状态未知') + (mentor ? ' · 带教：' + mentor : '')))
+            a.name + (modelLabel(a).name ? ' · ' + modelLabel(a).name : '') + ' · ' + (STATE_LABEL[a.state] || '状态未知') + (mentor ? ' · 带教：' + mentor : '') + (a.taskHint ? ' · ' + a.taskHint : '')))
         }))) : null,
       paint?h('button',{type:'button',title:large?'还原':'放大工位',onClick:()=>enlarge(!large),style:{position:large?'fixed':'absolute',top:5,right:5,zIndex:10,background:'#252940',border:'2px solid #69f3c3',color:'#fff2d2',fontSize:18,cursor:'pointer'}},large?'×':'⛶'):null,
       h('div', { className: 'dms-scroll' },

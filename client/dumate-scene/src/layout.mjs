@@ -4,7 +4,7 @@ import {
   SEATS, FIXED_SEAT_COUNT, BENCH_SLOTS, REST_SLOTS, STAGE,
   actorBox, rectToBox, overlap, obstacleBoxes, inWall,
 } from './geometry.mjs'
-import { hashId, lookOf } from './people.mjs'
+import { hashId, lookOf, modelLabel } from './people.mjs'
 
 // 环绕带教者的候选偏移（按优先级）
 export const WORK_RING = [[-50, 0], [50, 0], [-50, -34], [50, -34], [-76, 0], [76, 0], [-76, -34], [76, -34], [-50, 14], [50, 14], [-76, 14], [76, 14], [-102, 0], [102, 0], [-26, 26], [26, 26], [-102, 14], [102, 14]]
@@ -102,12 +102,16 @@ export function computeLayout(view) {
 
   const queued = []
   function queue(m) {
-    queued.push({ id: String(m.id), name: displayName(m, members), state: m.state, mentorId: m.mentorId })
+    queued.push({ id: String(m.id), name: displayName(m, members), state: m.state, mentorId: m.mentorId, modelName: m.modelName, modelNumber: m.modelNumber, taskHint: m.taskHint })
   }
 
   // 3) 固定席 + 板凳 + 休息位先落位（实习生环绕需要避开它们）
   function pushActor(m, fields) {
     const a = { id: String(m.id), member: m, name: displayName(m, members), look: lookOf(m), overflow: false, ...fields }
+    const model = modelLabel(m)
+    if (model.name) { a.modelName = model.name; a.modelBrand = model.brand }
+    if (model.number) a.modelNumber = model.number
+    if (m.taskHint != null && String(m.taskHint).trim()) a.taskHint = String(m.taskHint).trim()
     actors.push(a)
     if (a.box) occupied.push(a.box)
     return a

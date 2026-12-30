@@ -10,7 +10,7 @@ const find=(node,key,value)=>walk(node).find(x=>Object.hasOwn(x.p||{},key)&&(val
 const button=(node,label)=>walk(node).find(x=>x.type==='button'&&text(x)===label)
 const cards=node=>walk(node).filter(x=>x.p?.['data-member-status'])
 
-async function fixture({blind=false,bound=true}={}){
+async function fixture({blind=false,bound=true,prepare}={}){
   let def,tab,index=0
   const state=[],effects=[],window=new EventTarget(),notes=new Map()
   window.__ModuleLoader__={load:value=>def=value}
@@ -27,6 +27,7 @@ async function fixture({blind=false,bound=true}={}){
     crew:{root:'s',chat:[{id:'k',sid:'blocked',kind:'block',taskId:'T1',at:Date.now(),text:'缺少样本'}],tasks:[{id:'T1',ownerId:'blocked',state:'执行中',title:'核对材料',checkpoint:'样本待收'}],members:[],plan:{}},
     harness:{scope:'mixed',members:[{id:'ext',name:'外部成员甲'}],tasks:[]},
   }
+  prepare?.(data.crew)
   runInNewContext(bundle,{window,document:new EventTarget(),AbortSignal,clearTimeout,setTimeout:()=>0,fetch:async path=>({ok:true,json:async()=>data[path.split('/').pop()]})})
   const R={Fragment:Symbol('Fragment'),createElement:(type,p,...children)=>({type,p,children}),useState(v){const i=index++;if(!(i in state))state[i]=typeof v==='function'?v():v;return [state[i],x=>state[i]=typeof x==='function'?x(state[i]):x]},useRef:v=>R.useState({current:v})[0],useEffect:f=>effects.push(f),useLayoutEffect(){},useMemo:f=>f(),useCallback:f=>f,useSyncExternalStore:(_,get)=>get()}
   const sidebar={hostRouteUrl:p=>p,registerTab:t=>tab=t}
@@ -41,8 +42,19 @@ async function fixture({blind=false,bound=true}={}){
   return {page,filter,render}
 }
 
+test('取消、换人、跨群及重新领票均解除旧负责人警报，独立求助仍可见',async()=>{
+  for(const prepare of [c=>c.tasks[0].state='已取消',c=>c.tasks[0].ownerId='running',c=>c.chat[0].groupId='other',c=>c.chat.push({...c.chat[0],kind:'claim',at:c.chat[0].at+1})]){
+    const {page,render}=await fixture({prepare})
+    assert.equal(button(render(),'本群复盘').p['data-pending'],undefined)
+    assert.doesNotMatch(text(cards(page())),/缺少样本/)
+  }
+  const {page}=await fixture({prepare:c=>delete c.chat[0].taskId})
+  assert.match(text(cards(page())),/缺少样本/)
+})
+
 test('状态筛选按真实轮次：卡点优先、归并卡仍可找历史轮次，待命不当作空闲',async()=>{
-  const {page,filter}=await fixture()
+  const {page,filter,render}=await fixture()
+  assert.equal(button(render(),'本群复盘').p['data-pending'],1)
   assert.equal(cards(page()).length,4)
   assert.match(text(cards(page())[0]),/卡住.*核对来稿.*待处理.*缺少样本/)
   filter('active');assert.equal(cards(page()).length,1);assert.match(text(page()),/执行中.*职责汇总业务样本.*当前动作归纳最新变化/)

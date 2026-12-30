@@ -12,7 +12,7 @@
 //   onLocate  : (ref) => void     点击「定位」时回调原消息 ref（缺失则为不可用的禁用按钮）
 //
 // 设计约束：
-//   * 传入数据应已按群过滤；本组件仍按 groupOf()/to 显式群号剔除异群，绝不靠 sid 跨群认人。
+//   * 传入数据应已按群过滤；本组件仍按显式群号剔除异群，绝不靠 sid 跨群认人。
 //   * 缺失一律显式表达为「未知 / 无记录」，不臆造状态。
 //   * 折叠用原生 <details>/<summary>（原生键盘可用），定位用原生 <button>（Enter/Space 触发 click），
 //     因此键盘可达且无需内部状态。
@@ -65,14 +65,16 @@ function firstNum(...vals) {
   return null;
 }
 
-function groupOf(x) {
-  if (!x || typeof x !== 'object') return null;
-  for (const k of GROUP_KEYS) { if (x[k] != null && x[k] !== '') return String(x[k]); }
-  return null;
+function foreignGroup(x, gid) {
+  return GROUP_KEYS.some(k => x[k] != null && x[k] !== '' && String(x[k]) !== gid);
 }
 
 function taskIdOf(t) { return first(t && t.id, t && t.taskId); }
-function refOf(m) { return first(m && m.ref, m && m.id); }
+function refOf(m) { return first(m?.id, m?.messageId, m?.msgId, m?.ref); }
+export function artifactMessageRef(a) {
+  const ref = first(a?.messageId, a?.messageRef, a?.msgId, a?.ref, a?.sourceMessageId);
+  return ref == null ? null : String(ref);
+}
 function authorOf(m) { return first(m && m.sid, m && m.from, m && m.author); }
 
 // 显式异群判定：只在条目自带群号（或显式目标群）且与 groupId 不符时剔除。
@@ -80,15 +82,13 @@ function authorOf(m) { return first(m && m.sid, m && m.from, m && m.author); }
 export function isExplicitForeign(item, groupId) {
   if (!item || typeof item !== 'object') return false;
   const gid = text(groupId);
-  const g = groupOf(item);
-  if (g != null && g !== gid) return true;
+  if (foreignGroup(item, gid)) return true;
   for (const k of TARGET_GROUP_KEYS) {
     if (item[k] != null && item[k] !== '' && text(item[k]) !== gid) return true;
   }
   const to = item.to;
   if (to && typeof to === 'object' && !Array.isArray(to)) {
-    const tg = groupOf(to);
-    if (tg != null && tg !== gid) return true;
+    if (foreignGroup(to, gid)) return true;
   }
   return false;
 }
@@ -220,12 +220,10 @@ function buildFold(id, task, msgs, artifacts) {
   const failures = events.filter((e) => e.kind === 'block').map((e) => ({ at: e.at, text: e.text || '（无说明）', sid: e.sid, ref: e.ref }));
   const reworks = events.filter((e) => e.kind === 'rework').map((e) => ({ at: e.at, text: e.text || '（无说明）', sid: e.sid, ref: e.ref }));
 
-  const foldArtifacts = artifacts
-    .filter((a) => text(first(a.taskId, a.task)) === text(id))
-    .map((a) => ({
+  const foldArtifacts = artifacts.map((a) => ({
       name: text(first(a.name, a.path)) || '未命名',
       version: text(a.version) || null,
-      ref: refOf(a),
+      ref: artifactMessageRef(a),
     }));
 
   return {
@@ -277,17 +275,14 @@ export function buildTimelineModel(input) {
     pushMultimap(msgByTask, key, m);
   }
 
-  const folds = taskOrder.map((id) => buildFold(id, taskMap.get(id).raw, msgByTask.get(id) || [], artsIn));
-
-  // 未挂到任何任务上的成果，单独归到「其他成果」，不丢弃。
-  const usedArtifactIds = new Set();
-  for (const id of taskOrder) {
-    for (const a of artsIn) { if (text(first(a.taskId, a.task)) === text(id)) usedArtifactIds.add(a); }
+  // 消息可能补充历史工单，待任务集合完整后再一次性分配成果。
+  const artsByTask = new Map(), looseArtifacts = [];
+  for (const a of artsIn) {
+    const key = text(first(a.taskId, a.task));
+    if (taskMap.has(key)) pushMultimap(artsByTask, key, a);
+    else looseArtifacts.push(a);
   }
-  const looseArtifacts = artsIn.filter((a) => {
-    const tid = first(a.taskId, a.task);
-    return !(tid != null && taskMap.has(text(tid)));
-  });
+  const folds = taskOrder.map((id) => buildFold(id, taskMap.get(id).raw, msgByTask.get(id) || [], artsByTask.get(id) || []));
 
   const sortedOrphans = orphans.slice().sort((a, b) => {
     const x = firstNum(a.at, a.time, a.ts); const y = firstNum(b.at, b.time, b.ts);
@@ -456,7 +451,7 @@ export function createTimeline(React) {
       }
       if (looseArtifacts && looseArtifacts.length) {
         nodes.push(artifactList('其他成果', looseArtifacts.map(function (a) {
-          return { name: text(first(a.name, a.path)) || '未命名', version: text(a.version) || null, ref: refOf(a) };
+          return { name: text(first(a.name, a.path)) || '未命名', version: text(a.version) || null, ref: artifactMessageRef(a) };
         }), 'loose-art'));
       }
       return h('article', { key: 'orphans', className: 'wgtl-task wgtl-orphans' },

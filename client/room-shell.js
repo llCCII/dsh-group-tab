@@ -1,5 +1,13 @@
 window.__ModuleLoader__.load({id:'dsh-workgroup-room3',factory:function __wgr3Factory(require){
   /* MODULES */
+  function runStrip(h,r,open){
+    const values=r.series.map(x=>x[0]),nums=values.filter(Number.isFinite),lo=Math.min(...nums),hi=Math.max(...nums)
+    const label=r.phase.includes('RMSE')?'RMSE':'Loss',status={running:'运行中',stale:'停更',done:'完成',failed:'失败'}[r.state]
+    return h('button',{type:'button',onClick:open,title:'打开成果查看最近指标',style:{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap',padding:'6px 10px',background:'var(--surface)',color:'inherit',border:'1px solid var(--edge)',borderRadius:8,cursor:'pointer'}},
+      h('strong',null,r.phase),`${status} ${r.step}/${r.total}`,h('progress',{max:r.total,value:r.step,style:{width:72}}),
+      label+' '+(values.at(-1)?.toPrecision(5)??'—'),h('svg',{width:96,height:24,'aria-label':label+' 最近记录'},values.map((v,i)=>v==null?null:h('circle',{key:i,cx:3+90*i/Math.max(1,values.length-1),cy:hi===lo?12:21-18*(v-lo)/(hi-lo),r:2,fill:'#23ad93'}))),
+      r.series.at(-1)?.[1]!=null?'R² '+r.series.at(-1)[1].toFixed(4):null,h('small',null,new Date(r.at).toLocaleTimeString()+' ›'))
+  }
   const R=require('react'),h=R.createElement
   // 构建产物注入的工厂局部命名空间；原始未构建入口没有该变量，必须降级为「时间未知/历程不可用」而非抛错。
   const wgr3 = typeof __wgr3Modules === 'object' && __wgr3Modules ? __wgr3Modules : null
@@ -225,9 +233,7 @@ function pcDeep(color) {
     return ''
   }
   function artifactMessageRef(file){
-    if(!file||typeof file!=='object')return ''
-    for(const v of [file.messageId,file.messageRef,file.msgId,file.ref,file.sourceMessageId])if(v!=null&&v!=='')return String(v)
-    return ''
+    return timelineKit?.artifactMessageRef(file)??''
   }
   function resultIndex(files,groupId,blind,query,source){
     const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -286,6 +292,7 @@ function pcDeep(color) {
   }
   const roomStyle=`
   .room5{container-type:inline-size;color-scheme:dark;--mint:#71e4c4;--muted:#adb6c7;--edge:#30343e;--paper:#1e2129;line-height:1.55;scrollbar-width:thin;scrollbar-color:#464d5a transparent}
+  .room5,.room5 .wg-stage,.room5 .wgb-scroll{scrollbar-gutter:stable;min-width:0}
   .room5 :is(button,summary,select){cursor:pointer}.room5 :focus-visible{outline:2px solid var(--mint);outline-offset:2px}
   .room5 .r-head{display:flex;align-items:center;gap:12px;padding:16px 20px 6px}.room5 .r-info{min-width:0;flex:1}.room5 .r-info b{display:block;font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fafaff}
   .room5 .r-info small{display:flex;flex-wrap:wrap;gap:0 12px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}.room5 .r-info small span:first-child{color:var(--mint)}
@@ -304,6 +311,7 @@ function pcDeep(color) {
   .room5 .wgs :is(button,input,select,.wgs-item){background:#202731;color:#edf0f5;border-color:#3e4855}
   .room5 .r-head{position:relative}.room5 .r-head .r-switch{position:static}.room5 .r-switch .r-menu{right:10px;max-width:calc(100% - 20px)}
   .room5 .r-recap{flex:none;white-space:nowrap;padding:5px 8px;min-height:32px;font:inherit;font-size:13px;color:var(--mint);background:var(--paper);border:1px solid var(--edge);border-radius:8px}.room5 .r-recap:hover{border-color:var(--mint)}
+  .room5 .r-recap[data-pending]::after{content:'待处理 ' attr(data-pending);display:block;color:#ffd18b;font-size:12px}
   .room5 .r-info .r-code{overflow-wrap:anywhere;min-width:0;font-family:monospace}
   .room5 .wgb button.r-file{display:flex;gap:12px;align-items:center;width:min(390px,100%);background:var(--paper);padding:12px;border-radius:10px;text-align:left}.room5 .r-file b{overflow-wrap:anywhere;flex:1}.room5 .r-file small{color:var(--mint);flex:none}
   @container(max-width:420px){.room5 .r-head{padding:10px 10px 2px;gap:6px}.room5 .r-icon{display:none}.room5 .r-tabs{padding:0 10px;justify-content:space-between;gap:6px}.room5 .r-info b{font-size:15px}.room5 .wgcl-list{padding:8px 0}.room5 .wgcl-group{gap:7px}.room5 .r-member>div+div,.room5 .r-member details{margin-left:0}}
@@ -408,12 +416,16 @@ function pcDeep(color) {
     if(m.short===m.text)return m.short
     return h('details',null,h('summary',{style:{cursor:'pointer'}},m.short),h('div',{style:{marginTop:8,borderTop:'1px solid #ffffff30',paddingTop:8}},m.text))
   }
-  function rank(list,c,by,root,now){
+  function rank(list,c,by,root,now,blocks){
     return list.map(m=>{
       const live=m.observedBusy??!!(m.busy||by[m.sid]?.running),tasks=(c?.tasks||[]).filter(t=>t.ownerId===m.sid)
       const task=tasks.find(t=>t.state==='执行中')||tasks[0]
-      const events=(c?.chat||[]).filter(e=>e.sid===m.sid&&e.kind!=='user')
-      const block=events.findLast(e=>e.kind==='block'&&!events.some(x=>x.at>e.at&&['progress','done'].includes(x.kind)&&(!e.taskId||e.taskId===x.taskId||!x.taskId&&tasks.length<=1))&&!c.tasks?.some(t=>t.id===e.taskId&&['已交付','已验收'].includes(t.state)))
+      const events=(c?.chat||[]).filter(e=>e?.sid===m.sid&&e.kind!=='user'&&[e.root,e.groupId].every(k=>k==null||k===root))
+      let block=blocks?.get(m.sid),resumed=-Infinity
+      for(const e of events){
+        if(['progress','done'].includes(e.kind))resumed=Math.max(resumed,e.at||0)
+      }
+      for(const e of events)if(e.kind==='block'&&!e.taskId&&e.at>=resumed&&(!block||block.at<=e.at))block=e
       const last=Math.max(m.last||0,m.at||0,events.at(-1)?.at||0)
       const stale=live&&last>0&&now-last>=300000
       const stopped=events.findLast(interruption)
@@ -627,12 +639,24 @@ function pcDeep(color) {
       h('fieldset',{disabled:pending},kids))
   }
   const drafts=new Map()
+  function HistoryDisclosure({style,renderHistory}){
+    const [open,setOpen]=R.useState(false)
+    return h('details',{style,onToggle:e=>{if(e.target===e.currentTarget)setOpen(e.currentTarget.open)}},
+      h('summary',{style:{cursor:'pointer',color:'var(--mint)'}},'任务历程'),open?renderHistory():null)
+  }
   function Thread({g,by,sidebar,choose,switcher}){
     const sid=g.sid,[rawSnap,set]=R.useState({}),[notice,tell]=R.useState(''),[sending,lock]=R.useState(false),[draft,edit]=R.useState(drafts.get(sid)||''),[picker,pick]=R.useState(false),[tick,refresh]=R.useState(0),log=R.useRef(null),follow=R.useRef(true),busy=R.useRef(false)
     const [officeSync,resetOfficeSync]=R.useState(0)
     const source=rawSnap&&rawSnap.sid===sid?rawSnap:{}
-    const links=source.t?.professional?.blind?[]:source.t?.links||[]
-    const snap=source.c&&links.length?{...source,c:{...source.c,chat:[...(source.c.chat||[]),...links].sort((a,b)=>a.at-b.at)}}:source
+    const inRoom=m=>m&&typeof m==='object'&&!timelineKit?.isExplicitForeign(m,sid)
+    // 群头、白板、工位与原文定位共用同一份群内记录，保留事件对象供点击时核对。
+    const snap=R.useMemo(()=>{
+      if(!source.c)return source
+      const links=source.t?.professional?.blind?[]:source.t?.links||[]
+      const chat=(source.c.chat||[]).filter(inRoom)
+      if(links.length){chat.push(...links.filter(inRoom));chat.sort((a,b)=>a.at-b.at)}
+      return {...source,c:{...source.c,chat,tasks:(source.c.tasks||[]).filter(inRoom)}}
+    },[source,sid])
     const mounted=R.useRef(true),snapRef=R.useRef(snap);snapRef.current=snap
     R.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
     R.useEffect(()=>{
@@ -701,18 +725,29 @@ function pcDeep(color) {
       async function load(){
         if(dead||document.hidden||loading)return
         loading=true;lastLoad=Date.now()
+        let training=false
         if(!busy.current){
           const [t,c]=await Promise.allSettled([post(sidebar,'workgroup-room3/api/thread',{sid}),crew({action:'view'})])
           if(dead)return
           const next=snapshot({},t,c,sid,Date.now())
+          training=next.c?.experiment?.state==='running'
           misses=next.err||!next.c?Math.min(misses+1,4):0
-          if(!busy.current)set(old=>({...snapshot(old,t,c,sid,Date.now()),officeSync}))
+          if(!busy.current)set(old=>{
+            const now=Date.now(),fresh=snapshot(old,t,c,sid,now)
+            // Keep the mounted room during short transport failures, never across access changes.
+            const transient=[t,c].some(x=>x.status==='rejected'&&(!x.reason?.status||x.reason.status>=500||[408,429].includes(x.reason.status)))
+            if(transient&&old?.sid===sid&&old.t&&old.c?.root===sid&&!old.err&&now-old.at<30000&&
+              fresh.t&&!fresh.t.professional?.blind&&!old.t.professional?.blind&&!old.c.blind&&!c.value?.blind&&
+              [t,c].every(x=>x.status!=='rejected'||!x.reason?.status||x.reason.status>=500||[408,429].includes(x.reason.status))&&
+              (!fresh.c||fresh.err)&&!(c.status==='fulfilled'&&!fresh.c))return old
+            return {...fresh,officeSync}
+          })
           // Fetch supplemental status only after the authoritative response. A slow
           // harness request must never hold back the room's first render.
           loadHarness()
         }
         loading=false
-        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy?1500:8000
+        const wait=again?Math.max(80,700-(Date.now()-lastLoad)):misses?Math.min(6000,650*2**(misses-1)):g.busy||training?1500:8000
         again=false
         if(!dead&&!document.hidden)timer=setTimeout(load,wait)
       }
@@ -723,11 +758,12 @@ function pcDeep(color) {
     const [page,view]=R.useState(homePage)
     const recap=R.useRef(null),[jump,requestJump]=R.useState(null)
     R.useEffect(()=>{
+      if(jump&&(page!=='流程'||jump.sid!==sid)){requestJump(null);return}
       const target=recap.current
       if(jump?.sid!==sid||target?.dataset.recapGroup!==sid)return
       target.parentElement.scrollTop=0
       target.focus({preventScroll:true})
-    },[jump])
+    },[jump,page,sid])
     const saved=snap.t?.history,items=saved?.root===sid?saved.items:[]
     const roster=items.filter(x=>x.kind==='member'),goal=items.findLast(x=>x.kind==='state'),start=items.find(x=>x.task===goal?.task&&x.kind==='start')
     const key='workgroup:last:'+sid
@@ -758,9 +794,12 @@ function pcDeep(color) {
     }
     const name=id=>titles.get(id)||'成员 '+String(id).slice(-4)
     const milestones=items.filter(x=>x.kind!=='reply').map(x=>({...x,sid:x.kind==='member'?x.sid:sid,kind:'progress',text:(x.kind==='member'?'派工 · '+(members.get(x.sid)?.name||x.sid.slice(-6))+'｜职责：':x.kind==='start'?'收到任务 · ':'')+x.text+(x.kind==='state'?' · '+(items.find(y=>y.kind==='start'&&y.task===x.task)?.text||''):'' )}))
-    const rows=digest(snap.t?.messages||[],[...(snap.c?.chat||[]),...milestones],sid)
-    const interruptions=(snap.c?.chat||[]).filter(interruption).reverse()
-    const team=rank([...members.values()],snap.c,by,sid,Date.now()),alerts=team.filter(m=>m.issue)
+    const roomMessages=(snap.t?.messages||[]).filter(inRoom),roomChat=snap.c?.chat||[]
+    const updatesInRoom=[...roomChat,...milestones.filter(inRoom)]
+    const rows=digest(roomMessages,updatesInRoom,sid)
+    const interruptions=roomChat.filter(interruption).reverse()
+    const recapSummary=wgr3?.taskBoard?.boardSummary?.(snap.c,sid)
+    const team=rank([...members.values()],snap.c,by,sid,Date.now(),recapSummary?.blocks),alerts=team.filter(m=>m.issue)
     for(const m of team)m.steps=m.sid===sid&&goal&&(!m.plan?.length||goal.phase==='complete'&&!m.live)?{text:'最近目标 · '+goal.text,n:0,list:[]}:progress(m)
     function inspectMember(id){if(page!=='成员')filterMembers('');view('成员');show(page==='成员'&&id===focus?'':id)}
     function remark(id){if(!pro?.blind)editName({id,group:sid,value:name(id)})}
@@ -801,7 +840,7 @@ function pcDeep(color) {
     const groupTime=projectTimeFor(sid,sid,by,snap.t,snap.c,timeNow)
     const groupRunning=runningCountOf(g,by)
     const memberTime=id=>projectTimeFor(id,sid,by,snap.t,snap.c,timeNow)
-    const timelineSource=[...(snap.t?.messages||[]),...(snap.c?.chat||[]),...milestones]
+    const timelineSource=[...roomMessages,...updatesInRoom]
     const seenTimeline=new Set(),timelineMessages=[]
     for(const m of timelineSource){
       if(!m||typeof m!=='object')continue
@@ -809,19 +848,20 @@ function pcDeep(color) {
       if(mid){if(seenTimeline.has(mid))continue;seenTimeline.add(mid)}
       timelineMessages.push(m)
     }
-    const timelineTasks=(()=>{
-      const map=new Map(),order=[]
+    function renderHistory(){
+      if(!Timeline)return h('div',{role:'status','data-timeline-unavailable':''},'历程组件未注入：当前为未构建入口，无法加载时间线；请使用构建产物。')
+      const map=new Map()
       for(const t of [...(snap.t?.tasks||[]),...(snap.c?.tasks||[])]){
-        if(!t||typeof t!=='object')continue
+        if(!inRoom(t))continue
         const tid=t.id??t.taskId
         if(tid==null||tid==='')continue
         const k=String(tid),prev=map.get(k)
-        if(!prev){map.set(k,{...t});order.push(k)}
-        else{const merged={...prev};for(const [mk,mv] of Object.entries(t))if(mv!==undefined&&mv!==null)merged[mk]=mv;map.set(k,merged)}
+        if(!prev)map.set(k,{...t})
+        else for(const [mk,mv] of Object.entries(t))if(mv!=null)prev[mk]=mv
       }
-      return order.map(k=>map.get(k))
-    })()
-    const timelineArtifacts=[...(snap.t?.files||[]),...(snap.t?.artifacts||[])]
+      return h(Timeline,{groupId:sid,tasks:[...map.values()],messages:timelineMessages,
+        artifacts:[...(snap.t?.files||[]),...(snap.t?.artifacts||[])],onLocate:locateMessage})
+    }
     const isLocated=m=>!!locateRef&&messageIdOf(m)===locateRef
     function locateMessage(ref){
       const key=ref==null?'':String(ref)
@@ -888,7 +928,7 @@ function pcDeep(color) {
       h('div',{className:'r-icon','aria-hidden':true},h('i'),h('i'),h('i')),
       h('div',{className:'r-info'},h('b',{title:g.title},g.title||'未命名群'),h('small',null,
         h('span',null,groupRunning+' 人运行中'),g.code&&h('span',{className:'r-code'},'#'+g.code),h('span',{role:'status','data-group-time':''},groupTimeText(groupTime)))),
-      snap.t&&!snap.err&&!pro?.blind&&snap.c?.root===sid&&!snap.c.blind&&wgr3?.taskBoard?.TaskBoard?h('button',{type:'button',className:'r-recap',onClick:e=>{
+      snap.t&&!snap.err&&!pro?.blind&&snap.c?.root===sid&&!snap.c.blind&&wgr3?.taskBoard?.TaskBoard?h('button',{type:'button',className:'r-recap','data-pending':recapSummary?.count||undefined,onClick:e=>{
         if(snapRef.current.sid!==sid)return
         e?.currentTarget?.parentElement.querySelector('.r-switch[open]')?.removeAttribute('open')
         view('流程');requestJump({sid})
@@ -903,7 +943,8 @@ function pcDeep(color) {
     const roomGroupId=String(room?.group?.id??room?.groupId??sid)
     const roomProjectId=room?.project?.id??room?.projectId??null
     const memberPanelNode=MemberPanel?h(MemberPanel,{key:sid+':members',groupId:roomGroupId,projectId:roomProjectId,members:room?.bound===false?[]:(room?.members||[]).map(m=>aliases.has(m.sid)?{...m,name:name(m.sid)}:m),tasks:room?.bound===false?[]:snap.c?.tasks||[],onLocate:memberId=>{
-      const hit=[...(snap.c?.chat||[]),...(snap.t?.messages||[])].find(m=>m&&String(m.sid)===String(memberId)&&messageIdOf(m))
+      const authored=m=>String(m.sid)===String(memberId)&&messageIdOf(m)
+      const hit=roomChat.find(authored)||roomMessages.find(authored)
       if(hit)locateMessage(messageIdOf(hit))
       else{setLocateNote('未找到该成员可定位的原消息');view('成员')}
     }}):null
@@ -989,7 +1030,14 @@ function pcDeep(color) {
         })):h('small',{style:{color:'var(--muted)'}},'暂无外部成员'),
         hx?.data?.scope==='selected'&&!hx.data.selected.length?h('small',{style:{display:'block',marginTop:6,color:'var(--muted)'}},'暂未指定成员；需要时可勾选，切换其他范围无需选择。'):null)
     if(page==='流程'){
-      const board=h('article',{'aria-label':'任务白板',ref:recap,tabIndex:-1,'data-recap-group':sid},wgr3?.taskBoard?.TaskBoard?h(wgr3.taskBoard.TaskBoard,{key:sid,R,sid,crew:snap.c,name,brief:wgr3.office.workBrief}):'任务白板暂不可用',
+      const onBlock=event=>{
+        const current=snapRef.current
+        if(current?.sid!==sid||current.err||current.c?.root!==sid||current.c.blind||current.t?.professional?.blind)return
+        if(!current.c.chat?.includes(event))return setLocateNote('卡点记录已更新，请重新打开任务')
+        locateMessage(messageIdOf(event))
+      }
+      const focusId=jump?.sid===sid?jump.taskId:undefined
+      const board=h('article',{'aria-label':'任务白板',ref:recap,tabIndex:-1,'data-recap-group':sid},wgr3?.taskBoard?.TaskBoard?h(wgr3.taskBoard.TaskBoard,{key:sid,R,sid,crew:snap.c,name,brief:wgr3.office.workBrief,onBlock,focusId,onBack:()=>requestJump({sid})}):'任务白板暂不可用',
         !readOnly&&review,!readOnly&&h('details',{style:{marginTop:8}},h('summary',null,'外部成员管理'),hxMembersNode))
       return shell(readOnly?h('div',{style:sheet},board,h('p',null,'只读模式 · 可管理本机模板，连接工作群服务后可应用。'),h(UniversalFlow,{key:sid,sid,crew:{},team,plan:{},name})):h(ProjectFlow,{key:sid,sid,sidebar,board,plan:snap.c.plan,kind:pro?.kind,crew:snap.c,team,name,applyTemplate:flow=>submitCrew({action:'flow',flow})}))
     }
@@ -998,9 +1046,11 @@ function pcDeep(color) {
       // Isolate the read-only first frame so the first real snapshot still replays as history.
       const officeReady=source.officeSync===officeSync
       const snapshot={root:sid,rev:current?.rev??0,paused:current?.paused||pro?.paused,blind:!!(current?.blind||pro?.blind),err:source.err,chat:current?.chat??[],tasks:current?.tasks,readOnly:!current||page==='工位'&&!officeReady,inboxVersion:current?.inboxVersion,coordinatedDiscussion:current?.plan?.coordinatedDiscussion===true,topics:current?.topics,
-        focusMessageId:locateRef,board:wgr3.office.boardTasks(team,current,sid),
+        focusMessageId:locateRef,experiment:officeReady&&current?.root===sid&&!current.blind&&!pro?.blind?current.experiment:null,board:pro?.blind?[]:wgr3.office.boardTasks(team,current,sid),
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
+          modelName:pro?.blind||current?.blind?'':String(m.model||m.route||current?.members?.find(x=>x.sid===m.sid)?.route||'').split('/').pop(),
+          modelTask:current?.tasks?.find(t=>t.ownerId===m.sid&&t.state==='执行中')?.title||m.focus||'',
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
           state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
@@ -1008,13 +1058,14 @@ function pcDeep(color) {
         const active=snapRef.current
         if(!active||active.sid!==sid||active.err||active.t?.professional?.blind||active.c?.root!==sid||active.c.blind||active.c.paused||
           !wgr3.taskBoard?.boardRows(active.c,sid).some(t=>t.id===id))return false
-        view('流程');requestJump({sid});return true
+        view('流程');requestJump({sid,taskId:id});return true
       }
       const ops={openChat:()=>view('会议室'),openBoard:()=>view('流程'),openCabinet:()=>view('成果'),openMember:inspectMember,openMessage:locateMessage,openTask,send:bridgeSend,discussionTask:bridgeDiscussionTask,
         openFile:id=>{selectFile(id);view('成果')}}
       // Remount on a manual resync so the next authoritative snapshot is a quiet baseline.
       const sceneKey=current&&(page!=='工位'||officeReady)?sid:'loading:'+sid
-      return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
+      return h(R.Fragment,null,groupHead,nav,locateBanner,h('div',{className:'wg-stage',style:{position:'relative',display:'flex',flexDirection:'column',flex:1,minHeight:0,overflow:'auto'}},
+        snapshot.experiment?runStrip(h,snapshot.experiment,ops.openCabinet):null,
         h(WGRoom,{key:sceneKey,snapshot,ops,page})))
     }
     if(page==='工位'&&Office){
@@ -1084,14 +1135,14 @@ function pcDeep(color) {
         hxMembersNode,room?.bound===false?h('small',null,'未绑定员工目录 · 显示会话成员'):pro?.blind?null:h('details',null,h('summary',null,'员工档案与任务记录'),memberPanelNode)))
     }
     if(page==='成果'){
-      const records=h(R.Fragment,null,pro?.blind?null:h('details',{key:'trace:'+sid,style:{...tile,marginTop:12}},
-        h('summary',{style:{cursor:'pointer',color:'var(--mint)'}},'任务历程'),
-        Timeline?h(Timeline,{groupId:sid,tasks:timelineTasks,messages:timelineMessages,artifacts:timelineArtifacts,onLocate:locateMessage}):h('div',{role:'status','data-timeline-unavailable':''},'历程组件未注入：当前为未构建入口，无法加载时间线；请使用构建产物。')),review)
+      const records=h(R.Fragment,null,pro?.blind||snap.c?.blind?null:h(HistoryDisclosure,{key:'trace:'+sid,style:{...tile,marginTop:12},renderHistory}),review)
       if(ArtifactPanel)return shell(h('div',{style:sheet},
         artifactPanelNode,
         h('div',{role:'status'},notice),
         records))
-      return shell(h('div',{style:sheet},preview&&!pro?.blind?h('div',{style:tile},btn('关闭预览',()=>displayFile(null)),preview.src?h('img',{src:preview.src,style:{width:'100%'},alt:'成果预览'}):h('pre',{style:{whiteSpace:'pre-wrap'}},preview.text)):null,h('h3',null,'交付文件 · '+files.length),files.length?rowsTable(['文件 / 版本','负责人','大小','操作'],files.map(f=>[h('details',null,h('summary',null,f.name),f.path,btn('预览',()=>openFile(f)),!readOnly&&!pro?.blind?btn('附到会议室',()=>{choose(sid);update(draft+' 附件：'+f.path.replaceAll('@','＠')+' ');view('会议室')}):null,' · '+(f.version||'当前版本')),name(f.sid),Math.ceil(f.size/1024)+' KB',btn('复制路径',async()=>{try{await navigator.clipboard.writeText(f.path);tell('路径已复制')}catch{tell('请展开文件名复制路径')}})])):'暂无可核实的交付文件',h('div',{role:'status'},notice),records))
+      const run=!pro?.blind&&!current?.blind&&current?.experiment
+      const panel=run?h('section',{style:tile},h('strong',null,run.phase+' · '+({running:'运行中',failed:'失败',done:'完成',stale:'超过两分钟未更新'})[run.state]),h('p',null,`进度 ${run.step}/${run.total} · 更新 ${new Date(run.at).toLocaleTimeString()}`),h('progress',{value:run.step,max:run.total,style:{width:'100%'}}),h('p',null,'待跑：'+(run.pending.join('、')||(run.step===run.total?'无':'未上报'))),rowsTable(['最近上报',run.phase.includes('RMSE')?'验证 RMSE':'Loss','R²'],run.series.slice(-8).reverse().map(([loss,r2],i)=>[i?'前 '+i+' 次':'最新',String(loss??'—'),String(r2??'—')]))):null
+      return shell(h('div',{style:sheet},panel,preview&&!pro?.blind?h('div',{style:tile},btn('关闭预览',()=>displayFile(null)),preview.src?h('img',{src:preview.src,style:{width:'100%'},alt:'成果预览'}):h('pre',{style:{whiteSpace:'pre-wrap'}},preview.text)):null,h('h3',null,'交付文件 · '+files.length),files.length?rowsTable(['文件 / 版本','负责人','大小','操作'],files.map(f=>[h('details',null,h('summary',null,f.name),f.path,btn('预览',()=>openFile(f)),!readOnly&&!pro?.blind?btn('附到会议室',()=>{choose(sid);update(draft+' 附件：'+f.path.replaceAll('@','＠')+' ');view('会议室')}):null,' · '+(f.version||'当前版本')),name(f.sid),Math.ceil(f.size/1024)+' KB',btn('复制路径',async()=>{try{await navigator.clipboard.writeText(f.path);tell('路径已复制')}catch{tell('请展开文件名复制路径')}})])):'暂无可核实的交付文件',h('div',{role:'status'},notice),records))
     }
     const taskText=lead.focus||lead.tasks.find(t=>t.state==='执行中')?.title||lead.summary||g.title
     const returned=htasks.filter(t=>t.status==='已打回').length
