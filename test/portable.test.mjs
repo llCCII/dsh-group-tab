@@ -8,18 +8,38 @@ import {apply} from '../index.js'
 
 for(const external of [false,true])test('isolated profile: '+(external?'existing backend':'bundled backend'),async t=>{
   const home=mkdtempSync(join(tmpdir(),'wg45-'))
-  process.env.DSH_HOME=home;process.env.DSH_WORKGROUP_STORE=home
+  process.env.DSH_HOME=home;process.env.DSH_WORKGROUP_STORE=home;process.env.DSH_PROFILE_DIR=home
+  process.env.WORKGROUP_APPS=join(home,'apps.json')
   const sid='session-test0001',root={id:sid,session:{id:sid,header:{cwd:home},snapshotEvents:()=>[]},model:{current:()=>({provider:'test',model:'model'})}}
   const tools=new Map(),services={agents:new Map([[sid,root]]),tools:{get:k=>tools.get(k),register:v=>{assert.ok(!tools.has(v.name));tools.set(v.name,v)}}}
   if(external)tools.set('crew_task',{existing:true})
-  let handler
+  let handler,guard
+  const first={provider:'fixture',model:'one'},second={provider:'fixture',model:'two'}
+  let routes=[first,second]
+  services.subagentModelSelection={allowedRoutes:()=>routes,defaultRoute:()=>second}
   services.webServer={register:r=>{handler=r.handler}}
   const ctx={get:k=>services[k],provide:(k,v)=>services[k]=v,on(){},effect:f=>{const off=f();if(typeof off==='function')t.after(off)},subagents:{rootOf:a=>a,listDescendants:()=>[]}}
+  ctx.on=(name,fn)=>{if(name==='tools/pre-execute')guard=fn}
   apply(ctx)
   const server=createServer(handler);await new Promise(done=>server.listen(0,'127.0.0.1',done));t.after(()=>server.close())
   const origin='http://127.0.0.1:'+server.address().port
   const post=(path,extra={},from=origin)=>fetch(origin+'/workgroup-room3/api/'+path,{method:'POST',headers:{Origin:from,'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json'},body:JSON.stringify({sid,action:'view',...extra})})
   assert.equal((await post('crew',{},'https://example.org')).status,403)
+  const settings=(op,row={},from)=>post('harness',{sessionId:sid,action:'ai',op,row},from)
+  const initial=await (await settings('list')).json()
+  assert.equal(initial.rev,'0');assert.deepEqual(initial.catalog.find(x=>x.name==='fixture').routes,routes)
+  const selection={mode:'group',name:'fixture',routes:[first],rev:'0'}
+  assert.equal((await settings('models',selection,'https://example.org')).status,403)
+  assert.equal((await settings('models',{...selection,routes:[{provider:'fixture',model:'gone'}]})).status,400)
+  const saved=await (await settings('models',selection)).json()
+  assert.deepEqual(saved.apps.fixture,[first]);assert.notEqual(saved.rev,'0')
+  assert.equal((await settings('models',{mode:'all',rev:'0'})).status,409)
+  const decision=(route,kind='allow')=>guard({name:'subagent',agent:root,arguments:{description:'检查 [WG-1234567890abcdef]',...route}},async()=>({kind}))
+  assert.equal((await decision(first)).kind,'allow');assert.equal((await decision(second)).kind,'deny')
+  assert.equal((await decision({})).kind,'deny');assert.equal((await decision(first,'deny')).kind,'deny')
+  routes=[second];assert.equal((await decision(first)).kind,'deny')
+  assert.equal((await settings('models',{mode:'all',rev:saved.rev})).status,200)
+  assert.equal((await decision(second)).kind,'allow')
   const desktop=async(extra={})=>fetch(origin+'/workgroup-room3/api/crew',{method:'POST',headers:{'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json',...extra},body:JSON.stringify({sid,action:'view'})})
   const bridged=await desktop()
   assert.equal(bridged.status,external?409:403)

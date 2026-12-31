@@ -462,7 +462,7 @@ const methodTemplates=Object.freeze({
   'code-regression':['dsh-default-01',{signals:'软件行为修复',practice:'记录原基线，最小修复并补可复现的业务回归',verification:'用实际入口执行测试，记录范围和结果',exception:'部署与源码自测分别签收'}],
   'dataset-check':['dsh-default-06',{signals:'数据检验与复算',practice:'先锁定口径、缺失策略和版本，再执行分析',verification:'复算关键指标并与独立证据对照',exception:'口径变化时按新定义重验'}]
 })
-import {links,handshake} from './lib/ai-links.mjs'
+import {links,handshake,preferences} from './lib/ai-links.mjs'
 import {detect} from './lib/headless.mjs'
 import {skillNames} from './lib/assignment.mjs'
 import {doubaoModels,dumateStatus} from './lib/providers.mjs'
@@ -916,9 +916,14 @@ export function apply(ctx,config={}){
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,taskId:t.taskId,status:t.status,answer:t.untrustedText,more:t.nextOffset!=null}));return
           }
           if(apps&&a.op==='sendMail'&&redact(a.row.text)!==a.row.text)throw Error()
+          if(apps&&a.op==='models'&&a.row.rev!==preferences().rev){
+            res.writeHead(409,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"ok":false,"issue":"模型选择已变化，请重新检测后再保存"}');return
+          }
           if(apps&&a.op==='models'&&a.row.mode==='group'){
             const group=apps.find(x=>x.name===a.row.name)
-            if(!group||!Array.isArray(a.row.routes)||a.row.routes.length>group.routes.length||!a.row.routes.every(p=>group.routes.some(r=>p.provider===r.provider&&p.model===r.model)))throw Error()
+            if(!group||!Array.isArray(a.row.routes)||a.row.routes.length>group.routes.length)throw Error()
+            const available=new Set(group.routes.map(r=>JSON.stringify([r.provider,r.model])))
+            if(!a.row.routes.every(p=>available.delete(JSON.stringify([p.provider,p.model]))))throw Error()
           }
           if(apps&&a.op==='app'&&a.row.route!==false&&!apps.some(x=>x.name===a.row.name&&x.routes.some(r=>r.provider===a.row.route.provider&&r.model===a.row.route.model)))throw Error()
           const probe=apps&&a.op==='probe'?await handshake(a.row.id,a.row.pin,a.row.session===true):null
