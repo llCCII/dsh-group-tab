@@ -435,7 +435,15 @@ function pcDeep(color) {
         if(v.probe){note(row.name+' · '+v.probe+' · 未验证实际回复或额度');return}
         if(v.mail){updateMail(old=>({...old,[row.id]:v.mail}));note(op==='sendMail'?'已写入，等待外部读取':v.mail.answer?'收到文件回复，来源未验证':'暂未收到回复');return}
         if(op!=='list'){if(op!=='models')edit(empty);note(op==='save'?'已保存，确认后再启用。':op==='models'?'已保存，下一次派工生效。':'已更新');refresh()}
-      }catch{note(op==='models'?'未确认保存，请重新检测并核对选择。':op==='probe'?'握手失败，请核对 CLI 版本、登录及启动路径。':'请检查主会话、连接标识及宿主变量，刷新列表后重试。')}
+      }catch(err){
+        if(op==='models'&&err?.status===409){
+          try{
+            const latest=await post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'ai',op:'list'})
+            if(!latest?.ok||!Array.isArray(latest.rows))throw Error()
+            setData(latest);note('设置已被其他窗口更新，已读取最新选择。本次更改未保存，请核对后重新勾选。')
+          }catch{note('设置版本冲突，本次更改未保存。请重新检测后再勾选。')}
+        }else note(op==='models'?'未确认保存，请重新检测并核对选择。':op==='probe'?'握手失败，请核对 CLI 版本、登录及启动路径。':'请检查主会话、连接标识及宿主变量，刷新列表后重试。')
+      }
       finally{wait(false)}
     }
     const box=(key,label)=>h('label',{style:{display:'block',marginTop:7}},label,h('input',{style:{...field,width:'100%',boxSizing:'border-box'},value:draft[key],disabled:pending,onChange:e=>edit({...draft,[key]:e.target.value})}))
@@ -451,9 +459,11 @@ function pcDeep(color) {
       const visible=routes.filter(r=>[name,r.provider,r.model].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
       if(!visible.length)return null
       const set=rows=>act('models',{mode:'group',name,routes:rows})
+      const filtered=visible.length!==routes.length,shown=new Set(visible),picked=new Set(selected)
       return h('details',{key:name,open:query.trim()?true:undefined,style:{padding:'6px 0',borderBottom:'1px solid var(--edge)'}},
         h('summary',null,name+' · '+selected.length+'/'+routes.length),
-        btn('本组全选',()=>set(routes),false,pending||selected.length===routes.length),btn('本组清空',()=>set([]),false,pending||!selected.length),
+        btn(filtered?'选中匹配项':'本组全选',()=>set(routes.filter(r=>shown.has(r)||picked.has(r))),false,pending||visible.every(r=>picked.has(r))),
+        btn(filtered?'取消匹配项':'本组清空',()=>set(selected.filter(r=>!shown.has(r))),false,pending||!visible.some(r=>picked.has(r))),
         ...visible.map(r=>h('label',{key:JSON.stringify([r.provider,r.model]),style:{display:'block',padding:'5px 0'}},
           h('input',{type:'checkbox',disabled:pending,checked:selected.includes(r),onChange:e=>set(e.target.checked?[...selected,r]:selected.filter(x=>x!==r))}),r.model+' · '+r.provider)))
     }).filter(Boolean)

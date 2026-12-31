@@ -44,7 +44,12 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   const state=[],effects=[],data={ok:true,rows:[],rev:'r1',apps:{},catalog:[{name:'sample',routes:[a,b]}]}
   const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=x]},useEffect:f=>effects.push(f)}
   const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
-  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post:async(_,url,v)=>{request=v;return data}})
+  const calls=[]
+  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post:async(_,url,v)=>{
+    request=v;calls.push(v)
+    if(v.op==='models'&&data.rev!==v.row.rev)throw Object.assign(Error(),{status:409})
+    return {...data}
+  }})
   const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
   const inputs=x=>[...(x?.type==='input'?[x.p]:[]),...(x?.children||[]).flatMap(inputs)]
   render();effects[0]();await new Promise(setImmediate)
@@ -54,4 +59,15 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   assert.equal(request.op,'models');assert.equal(request.row.rev,'r1');assert.equal(request.row.routes.length,1);assert.equal(request.row.routes[0].model,'a')
   inputs(page).find(v=>v.type==='search').onChange({target:{value:'missing'}})
   assert.match(JSON.stringify(render()),/没有匹配的模型/)
+  inputs(page).find(v=>v.type==='search').onChange({target:{value:'sample b'}})
+  const findButton=x=>x?.type==='button'&&x.children[0]==='取消匹配项'?x:x?.children?.map(findButton).find(Boolean)
+  const filtered=render()
+  assert.equal(inputs(filtered).filter(p=>p.type==='checkbox').length,1)
+  data.rev='r2';data.apps={sample:[b]}
+  await findButton(filtered).p.onClick()
+  assert.deepEqual(calls.slice(-2).map(x=>x.op),['models','list'])
+  assert.deepEqual(Array.from(calls.at(-2).row.routes,x=>x.model),['a'])
+  assert.match(JSON.stringify(render()),/本次更改未保存/)
+  assert.equal(inputs(render()).find(p=>p.type==='checkbox').checked,true)
+  await findButton(render()).p.onClick();assert.equal(request.row.rev,'r2');assert.equal(request.row.routes.length,0)
 })
