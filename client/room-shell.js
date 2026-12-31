@@ -414,6 +414,9 @@ function pcDeep(color) {
       }catch{note('请核对登录、授权版本和技能文件。含本机路径、敏感内容或超过 64 KiB 的技能不予复制。')}finally{wait(false)}
     }
     const updatePool=patch=>changePool({...pool,allocation:{...pool.allocation,...patch}})
+    const missingModels=pool?.allocation.models.filter(id=>!pool.available.some(x=>x.id===id))||[]
+    const missingSkills=pool?.allocation.skills.filter(id=>!pool.names.includes(id))||[]
+    const stalePool=missingModels.length+missingSkills.length>0
     const checkPool=(key,id,label)=>h('label',{key:id,style:{display:'block'}},h('input',{type:'checkbox',disabled:pending,checked:pool.allocation[key].includes(id),onChange:e=>updatePool({[key]:e.target.checked?[...pool.allocation[key],id]:pool.allocation[key].filter(k=>k!==id),...key==='models'&&pool.allocation.primary===id?{primary:''}:{}})}),label)
     async function sendDirect(member){
       const prev=direct[member]||{},key=prev.key||crypto.randomUUID(),row={...prev,key,member}
@@ -492,10 +495,13 @@ function pcDeep(color) {
       h('details',null,h('summary',null,'本群主力与辅助 · 动态调度'),
         h('p',null,'默认 DSH 内部主力，遵循宿主允许的模型。可额外授权一个豆包主力；岗位、职责及技能由主控按单选择。'),
         btn('读取豆包模型与授权',()=>configure(false),false,pending),pool&&h('div',null,
+          stalePool&&h('p',{role:'alert'},'部分已授权项目不在当前目录。请重新读取，或取消下列项目后保存。未保存前原授权不变。'),
+          ...missingModels.map(id=>checkPool('models',id,'目录未列出 · 模型 '+id+(id===pool.allocation.primary?'（主力）':''))),
+          ...missingSkills.map(id=>checkPool('skills',id,'目录未列出 · 技能 '+id)),
           h('p',null,'允许使用的豆包模型（可能计费）'),...pool.available.map(x=>checkPool('models',x.id,x.name)),
           h('select',{value:pool.allocation.primary||'',disabled:pending,onChange:e=>updatePool({primary:e.target.value})},h('option',{value:''},'仅 DSH 内部主力'),...pool.available.filter(x=>pool.allocation.models.includes(x.id)).map(x=>h('option',{key:x.id,value:x.id},'也允许 '+x.name+' 担任主力'))),
           h('details',null,h('summary',null,'授权豆包读取技能正文'),h('p',null,'勾选即同意将对应技能正文复制到任务目录并可能上传至豆包。仅选可公开内容，不含附属脚本。文件变化须重新授权。'),...pool.names.map(id=>checkPool('skills',id,id))),
-          btn('保存本群授权',()=>configure(true),true,pending))),
+          btn('保存本群授权',()=>configure(true),true,pending||stalePool))),
       ...(data?.background||[]).map(x=>{const row=data.rows.find(r=>r.id===x.id);return h('article',{key:x.id,style:{padding:'10px 0',borderBottom:'1px solid var(--edge)'}},
         h('strong',null,x.name),x.cmd==='traecli'&&h('div',null,'TRAE CN 桌面版不等于 CLI。请确认账号与区域；WORKGROUP_TRAECLI_EXE 支持 traecli.exe 或 traex.exe。'),
         x.cmd==='dumate'&&h('div',null,'随附 OpenCode 与云端 OpenAPI 分开配置。能建会话不代表有可用文本模型。'),

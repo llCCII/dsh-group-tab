@@ -131,3 +131,21 @@ test('共享收件箱：写入和检查回复期间保留下一条草稿，查�
   fields(render())[0].onChange({target:{value:'ai-another'}})
   await find(render(),'停用').onClick();assert.equal(fields(render())[0].value,'ai-another')
 })
+
+test('外接授权：目录缺失项可见且可撤回，保留其他模型，取消失效主力不自动改派',async()=>{
+  let i=0
+  const state=[],calls=[],allocation={rev:'r',models:['old','keep'],skills:['gone'],primary:'old'}
+  const R={useState(v){const k=i++;if(!(k in state))state[k]=v;return [state[k],x=>state[k]=x]},useEffect(){}}
+  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick,_,disabled)=>h('button',{onClick,disabled},label)
+  const post=async(_,url,v)=>{calls.push(v);return {ok:true,available:[{id:'keep',name:'有效'}],names:[],allocation:v.op==='pool'?v.row:allocation}}
+  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post})
+  const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
+  const find=(x,label)=>x?.children?.includes(label)?x:x?.children?.map(y=>find(y,label)).find(Boolean)
+  const save=()=>find(render(),'保存本群授权').p
+  await find(render(),'读取豆包模型与授权').p.onClick()
+  for(const label of ['目录未列出 · 模型 old（主力）','目录未列出 · 技能 gone']){
+    assert.equal(save().disabled,true);find(render(),label).children[0].p.onChange({target:{checked:false}})
+  }
+  assert.equal(calls.length,1);assert.equal(save().disabled,false);await save().onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1].row)),{rev:'r',models:['keep'],skills:[],primary:''})
+})
