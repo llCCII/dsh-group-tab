@@ -107,6 +107,7 @@ export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
         next&&h('div',null,'下一步：'+next),
         onBlock&&t.blockEvent?.id&&stuck(t)&&h('button',{type:'button',onClick:()=>onBlock(t.blockEvent)},'查看卡点原消息'),
         h('details',null,h('summary',null,'原始记录 · '+t.id),h('div',{style:{whiteSpace:'pre-wrap'}},t.title),
+          t.tokens>0&&h('small',null,'可归属用量：'+t.tokens.toLocaleString()+' Token'),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))
     }
 }

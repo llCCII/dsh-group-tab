@@ -34,8 +34,17 @@ function fixture(t){
     proof('C');await ok('C','review',ticket,{text:'独立复测'})
     proof('R');await ok('R','accept',ticket)
   }
-  return {view,act,ok,start,receipt,proof,accept,host,agents}
+  return {view,act,ok,start,receipt,proof,accept,host,agents,emit}
 }
+
+test('同人多票用量只计群总数，不猜归属；待解锁不分摊',async t=>{
+  const {start,view,emit}=fixture(t)
+  const usage=()=>emit('A','assistant/message',{usage:{totalTokens:37},message:{source:{kind:'model',provider:'A',model:'test'},content:[]}})
+  const a=await start('A');await start('A',{dependsOn:[a]});usage()
+  await start('A');usage()
+  const s=view();assert.equal(s.stats.tokens,74);assert.equal(s.tasks.find(v=>v.id===a).tokens,37)
+  assert.equal(s.tasks.filter(v=>v.tokens).length,1)
+})
 
 const evidenceDetails={artifact:'图表',check:'逐页核对',result:'文字未溢出'}
 test('解锁只排除本票旧回执，不影响同一执行者其他任务',async t=>{
