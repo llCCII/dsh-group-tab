@@ -5,7 +5,7 @@ import {withTrace} from '../client/artifact-panel.js'
 import {teamConfig} from '../lib/team.mjs'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-for(const mode of ['modern','legacy','unsupported','external'])test(mode+'：首次同步、路由兼容和六栏切换',async()=>{
+for(const mode of ['modern','legacy','unsupported','external','desktop','denied'])test(mode+'：首次同步、路由兼容和六栏切换',async()=>{
  let def,tab,i=0;const effects=[],state=[],win=new EventTarget()
  win.__ModuleLoader__={load:x=>def=x}
  const data={thread:{messages:[],members:[],files:[]},crew:{root:'s',chat:[],tasks:[],members:[],plan:{}},harness:{scope:'mixed',members:[{id:'x',name:'测试员',advice:'样本建议'}],tasks:[]}}
@@ -16,7 +16,9 @@ for(const mode of ['modern','legacy','unsupported','external'])test(mode+'：首
  win.location=new URL(mode==='unsupported'?'https://example.org/':'http://127.0.0.1:43129/app')
  if(mode==='modern')sidebar.hostRouteUrl=async p=>'host://app/'+p
  const serve=sandbox.fetch
+ if(mode==='desktop'){win.location=new URL('dsh-app://app/');sidebar.hostRouteUrl=()=>{throw Error('wrong transport')};data.thread.externalCrew=true}
  sandbox.fetch=async p=>{requests.push(p);if(mode==='external'&&p.endsWith('workgroup-room3/api/crew'))return {status:409,ok:false,json:async()=>({externalCrew:true})};return serve(p)}
+ if(mode==='denied')sandbox.fetch=async p=>{requests.push(p);return {status:403,ok:false,json:async()=>({issue:'来源'})}}
  def.factory(()=>React).apply({get:()=>({list:{getSnapshot:()=>({byId:{s:{id:'s',title:'样本'}}})}}),plugin:x=>x.apply({effect:f=>f(),betterSidebar:sidebar})})
  const app=tab.component({sessionId:'s'}),thread=app.type(app.p).children.at(-1);state.length=effects.length=0
  const render=()=>{i=0;return thread.type(thread.p)}
@@ -26,8 +28,10 @@ for(const mode of ['modern','legacy','unsupported','external'])test(mode+'：首
  assert.match(JSON.stringify(render()),/正在同步群状态/)
  const cleanups=effects.slice().map(fn=>fn());await new Promise(setImmediate)
  if(mode==='unsupported'){assert.deepEqual(requests,[]);assert.match(JSON.stringify(render()),/侧栏缺少路由接口/);assert.equal(reload,undefined);return}
- assert.ok(requests.includes((mode==='modern'?'host://app/':win.location.origin+'/')+'workgroup-room3/api/thread'))
- assert.equal(requests.some(p=>p.endsWith('group-tab/api/crew')),mode==='external')
+ if(mode==='denied'){assert.equal(requests.length,1);assert.equal(reload,undefined);assert.match(JSON.stringify(render()),/403 来源/);return}
+ assert.ok(requests.includes((mode==='modern'?'host://app/':mode==='desktop'?'dsh-app://app/':win.location.origin+'/')+'workgroup-room3/api/thread'))
+ assert.equal(requests.some(p=>p.endsWith('group-tab/api/crew')),['desktop','external'].includes(mode))
+ if(mode==='desktop')assert.ok(!requests.some(p=>p.endsWith('workgroup-room3/api/crew')))
  const first=scene();assert.equal(first.p.page,'工位');assert.equal(first.p.snapshot.readOnly,true)
  data.crew=crew;win.dispatchEvent(new Event('focus'));await reload()
  const ready=scene();assert.equal(ready.type,first.type);assert.equal(ready.p.snapshot.readOnly,false)

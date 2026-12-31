@@ -20,6 +20,11 @@ for(const external of [false,true])test('isolated profile: '+(external?'existing
   const origin='http://127.0.0.1:'+server.address().port
   const post=(path,extra={},from=origin)=>fetch(origin+'/workgroup-room3/api/'+path,{method:'POST',headers:{Origin:from,'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json'},body:JSON.stringify({sid,action:'view',...extra})})
   assert.equal((await post('crew',{},'https://example.org')).status,403)
+  const desktop=async(extra={})=>fetch(origin+'/workgroup-room3/api/crew',{method:'POST',headers:{'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json',...extra},body:JSON.stringify({sid,action:'view'})})
+  const bridged=await desktop()
+  assert.equal(bridged.status,external?409:403)
+  if(external)assert.deepEqual(await bridged.json(),{externalCrew:true})
+  assert.equal((await desktop({'X-Crew-UI':'0'})).status,403)
   const res=await post('crew'),room=await res.json()
   if(external){assert.equal(res.status,409);assert.equal(room.externalCrew,true);assert.ok(tools.get('crew_task').existing);return}
   assert.equal(res.status,200,JSON.stringify(room));assert.equal(room.root,sid);assert.ok(Array.isArray(room.chat))

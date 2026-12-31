@@ -1,7 +1,7 @@
-name: Package Workgroup rc.45
+name: Package Workgroup rc.63
 on:
   push:
-    tags: ['v3.0.0-rc.45']
+    tags: ['v3.0.0-rc.63']
 permissions:
   contents: read
 jobs:
@@ -17,14 +17,14 @@ jobs:
       - run: |
           npm pack --ignore-scripts
           mkdir clean
-          tar xzf dsh-workgroup-room3-3.0.0-rc.45.tgz -C clean
+          tar xzf dsh-workgroup-room3-3.0.0-rc.63.tgz -C clean
           cd clean/package
           node --check client.js
           node --test test/*.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: workgroup
-          path: dsh-workgroup-room3-3.0.0-rc.45.tgz
+          path: dsh-workgroup-room3-3.0.0-rc.63.tgz
           if-no-files-found: error
   release:
     needs: package
@@ -37,6 +37,6 @@ jobs:
           name: workgroup
       - run: |
           sha256sum *.tgz > SHA256SUMS
-          gh release create v3.0.0-rc.45 *.tgz SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title '工作群 3.0.0-rc.45' --notes '下载下方 .tgz，在 DSH 插件管理器安装并刷新。兼容旧侧栏本机 Web 路由，内置通用协作后台。请先在新主会话发一条消息。模型与专业扩展需自行配置。'
+          gh release create v3.0.0-rc.63 *.tgz SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title '工作群 3.0.0-rc.63' --notes '下载 .tgz 在 DSH 插件管理器安装。新增 AI 接入管理、动态岗位、技能副本授权与交付校验。TRAE CN、DuMate 和 WorkBuddy 后台连接属实验功能，尚未通过完整问答验收。'
         env:
           GH_TOKEN: ${{ github.token }}

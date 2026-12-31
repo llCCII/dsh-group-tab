@@ -18,7 +18,7 @@ function fixture({failure=false,old,status}={}){
   const writes=[], timers=new Map(), handlers=new Map()
   const doc={hidden:false,addEventListener:(k,v)=>handlers.set(k,v),removeEventListener:k=>handlers.delete(k)}
   const input={R:{useEffect:f=>{cleanup=f()}},document:doc,window:doc,sid:'room',sidebar:{},g:{busy:true},officeSync:0,tick:0,hxOffset:0,
-    wakeRef:{},busy:{current:false},hxGate:{current:{epoch:0,pending:false}},hxSid:{current:'room'},
+    crewRoute:{current:null},wakeRef:{},busy:{current:false},hxGate:{current:{epoch:0,pending:false}},hxSid:{current:'room'},
     setTimeout:(fn,ms)=>{const id=Symbol();timers.set(id,{fn,ms});return id},clearTimeout:id=>timers.delete(id),
     post:(_,path)=>path.endsWith('/harness')?new Promise(r=>{resolveHarness=r}):failure?Promise.reject(Error('unavailable')):Promise.resolve({root:'room'}),
     crew:()=>Promise.resolve({root:'room'}),snapshot:(_,t,c)=>({err:t.status==='rejected'?'retry':'',c:c.value}),

@@ -90,7 +90,7 @@ export function frameAt(frames, timeMs) {
 
 // 岗位键：按 seat 或身份推断
 export function jobOf(actor) {
-  if (actor.kind === 'fixed') return actor.member?.seatPromoted?'temp':['boss', 'coder', 'paper', 'draw', 'search', 'review', 'analyst'][actor.seat]
+  if (actor.kind === 'fixed') return actor.member?.seatPromoted?'temp':['boss', 'coder', 'paper', 'draw', 'search', 'review', 'analyst'][actor.member?.roleSeat??actor.seat]
   if (actor.kind === 'bench') return 'temp'
   if (actor.kind === 'intern') return 'intern'
   return 'temp'

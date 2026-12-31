@@ -449,6 +449,7 @@ export function wgOfficeLifecycle(sid,events){
 const teamPath=(root,id)=>resolve(root,'teams',createHash('sha256').update(id).digest('hex'))
 const failTeam=code=>{throw Object.assign(new Error(code),{code})}
 import {bridge} from './lib/harness.mjs'
+import {matchesApp,nativeApps} from './lib/providers.mjs'
 function profileMethods(ctx,location){
   const profile=ctx.get('profileContext')?.dir
   if(typeof profile!=='string'||!isAbsolute(profile)||!location)return null
@@ -461,7 +462,11 @@ const methodTemplates=Object.freeze({
   'code-regression':['dsh-default-01',{signals:'软件行为修复',practice:'记录原基线，最小修复并补可复现的业务回归',verification:'用实际入口执行测试，记录范围和结果',exception:'部署与源码自测分别签收'}],
   'dataset-check':['dsh-default-06',{signals:'数据检验与复算',practice:'先锁定口径、缺失策略和版本，再执行分析',verification:'复算关键指标并与独立证据对照',exception:'口径变化时按新定义重验'}]
 })
-const teamActions=['sync','bind','workPlan','workBind','workView','workPrepare','workLink','workPublishMethod','workRevokeMethod','create','rename','editProfile','disable','restore','delegate','status','harness','external','rework','verify','takeover','cancel']
+import {links,handshake} from './lib/ai-links.mjs'
+import {detect} from './lib/headless.mjs'
+import {skillNames} from './lib/assignment.mjs'
+import {doubaoModels,dumateStatus} from './lib/providers.mjs'
+const teamActions=['aiList','aiDraft','sync','bind','workPlan','workBind','workView','workPrepare','workLink','workPublishMethod','workRevokeMethod','create','rename','editProfile','disable','restore','delegate','status','harness','external','rework','verify','takeover','cancel']
 // Only a live root tool invocation grants write access. Browser requests stay read-only.
 export function teamTool(ctx){
   const busy=new Set()
@@ -476,6 +481,8 @@ export function teamTool(ctx){
     const lead=exec.agent,sid=lead?.id,location=roomStoreRoot()
     const current=a=>Boolean(a&&agents()?.get(a.id)===a&&tree.rootOf(a)===lead)
     if(!location||!sid||!current(lead)||!teamActions.includes(args.action))failTeam('EAUTH')
+    if(args.action==='aiList')return links()
+    if(args.action==='aiDraft')return links('draft',{id:args.employeeId,name:args.name,kind:args.aiKind,model:args.aiModel,rev:args.aiRev})
     if(busy.has(sid))failTeam('EBUSY')
     busy.add(sid)
     try{
@@ -752,6 +759,10 @@ export function teamTool(ctx){
         return crewState?{...report,crewState,crewTaskId:row.crewTaskId,note:'实际工作进展看 crewState；state 和 acceptance 仅为派单通道回执。'}:report
       }
       if(action==='delegate'){
+        if(args.nativeApp!==undefined){
+          const child=work?.childSid&&live(work.childSid)
+          if(!child||work.launchMode==='with-task'||work.state!=='bound'||!matchesApp(ctx,args.nativeApp,child.model?.current?.()))failTeam('EAPP_ROUTE')
+        }
         const excludeEmployeeIds=[owner,...[...joined.values()].filter(s=>occupied(s.id)===true).map(s=>s.employeeId)]
         const payload={requirement:args.requirement,title:args.title||args.requirement?.slice(0,150),excludeEmployeeIds,toEmployeeId:employeeId,idempotencyKey:args.idempotencyKey}
         if(!work)return await host.act({action:'runtime.delegate',payload})
@@ -799,7 +810,7 @@ export function teamTool(ctx){
     }finally{busy.delete(sid)}
   }
   return {name:'workgroup_staff',description:'工作群主控：workPlan 按 requestId/workItemId/employeeId 登记后复用空闲员工或由主控显式创建；workBind 核实绑定，delegate 带同一工作项只投递一次，workView 核对状态，workLink 用已核验的实际 crewTaskId 关联，workPrepare 查看已绑定能力及已核对的加载回执。异源复审且主控验收后，可用 workPublishMethod(methodKind) 选择已知通用模板（ppt-batch/ppt-polish/code-regression/dataset-check），不得跨群搬原文；workRevokeMethod 撤回本工作项方法。sync 列目录，bind 绑定 childId 到 employeeId，delegate 派已绑定成员。混合调度先 harness 查本群范围、外部成员和任务；external 用 employeeId、公开短标题 title、获准外发的纯文本 requirement 和唯一 idempotencyKey 异步派工；status 按 taskId 收件，cancel 停本地等待。rework 原票返工需新键，verify 核验、takeover 接管均须 taskId 和 requirement 依据，不代替 crew_task 复审交付。',
-    parameters:{type:'object',properties:{action:{type:'string',enum:teamActions},waitSec:{type:'integer',minimum:0,maximum:90},offset:{type:'integer',minimum:0},attempt:{type:'integer',minimum:1,maximum:8},launchMode:{type:'string',enum:['delegate','with-task']},skillIds:{type:'array',maxItems:8,items:{type:'string'}},requiredSkillIds:{type:'array',maxItems:12,items:{type:'string'}},format:{type:'string',enum:['csv','md','txt','json'],description:'豆包文件任务的输入及输出格式。status 返回 artifact 后独立读文件复验。'},inputText:{type:'string',maxLength:100000,description:'文件任务的已允许外发材料正文，不传路径。'},...Object.fromEntries(['employeeId','childId','name','role','duties','title','requirement','taskId','idempotencyKey','requestId','workItemId','supervisorEmployeeId','crewTaskId','acceptance','allowedOutput','methodKind'].map(k=>[k,{type:'string'}]))},required:['action'],additionalProperties:false},
+    parameters:{type:'object',properties:{action:{type:'string',enum:teamActions},aiKind:{type:'string',enum:['api','cli','acp','ollama','lmstudio'],description:'aiList 查 rev；aiDraft 仅新增停用草稿，employeeId 为 ai- 加小写字母数字，name 为显示名，宿主在工作群设置确认。禁止传密钥、命令或路径。'},aiRev:{type:'string'},main:{type:'boolean',description:'外部承担主力，需宿主授权并指定 aiModel'},aiModel:{type:'string',description:'豆包用 harness 的 allocation.models；role、duties 按单指定，skillIds 仅限已授权文件任务副本，不等于原生加载。'},nativeApp:{type:'string',description:'定向派给 WorkBuddy、TRAE 等：先查 harness 的 native.apps，按对应 provider/model 建立并绑定就绪子代理；delegate 传应用名，路由不符则拒绝。'},waitSec:{type:'integer',minimum:0,maximum:90},offset:{type:'integer',minimum:0},attempt:{type:'integer',minimum:1,maximum:8},launchMode:{type:'string',enum:['delegate','with-task']},skillIds:{type:'array',maxItems:8,items:{type:'string'}},requiredSkillIds:{type:'array',maxItems:12,items:{type:'string'}},format:{type:'string',enum:['csv','md','txt','json'],description:'豆包文件任务的输入及输出格式。status 返回 artifact 后独立读文件复验。'},inputText:{type:'string',maxLength:100000,description:'文件任务的已允许外发材料正文，不传路径。'},...Object.fromEntries(['employeeId','childId','name','role','duties','title','requirement','taskId','idempotencyKey','requestId','workItemId','supervisorEmployeeId','crewTaskId','acceptance','allowedOutput','methodKind'].map(k=>[k,{type:'string'}]))},required:['action'],additionalProperties:false},
     output:{schema:{type:'object',properties:{ok:{type:'boolean'},note:{type:'string'}},required:['ok','note'],additionalProperties:false},render:(_,v)=>[{type:'text',text:v.note}]},
     async execute(args,exec){try{const v=await run(args,exec);return {ok:v.ok===true,note:JSON.stringify(v)}}catch(e){return {ok:false,note:e.code||'工作群操作未确认，请先查状态'}}}}
 }
@@ -853,8 +864,10 @@ export function apply(ctx,config={}){
       if(issue){res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({issue}));return}
       if(req.url.split('?')[0].endsWith('/crew')){
         const reply=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
-        if(!h.origin||h['x-crew-ui']!=='1')return reply(403,{error:'请从工作群页面操作'})
+        if(h['x-crew-ui']!=='1')return reply(403,{error:'请从工作群页面操作'})
+        // Desktop bridge can omit Origin. This routing hint never reads or changes crew state.
         if(external)return reply(409,{externalCrew:true})
+        if(!h.origin)return reply(403,{error:'请从工作群页面操作'})
         if(!crew)return reply(503,{error:'请检查 DSH_HOME 和宿主工具服务'})
         try{
           let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>8192)return reply(413,{error:'请求过长'})}
@@ -865,11 +878,37 @@ export function apply(ctx,config={}){
         try{
           let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>8192)throw Error()}
           const a=JSON.parse(body),sid=a.sessionId,location=roomStoreRoot()
-          if(!location||typeof sid!=='string'||!sid||!['view','scope'].includes(a.action))throw Error()
+          if(!location||typeof sid!=='string'||!sid||!['view','scope','ai','setRole'].includes(a.action))throw Error()
           const agent=ctx.get('agents')?.get(sid),session=agent?.session||ctx.get('sessions')?.get(sid)
           if(!session||session.header?.origin==='subagent'||(agent&&ctx.subagents.rootOf(agent)!==agent))throw Error()
-          if(a.action==='scope'&&(!agent||!h.origin))throw Error()
-          const v=bridge(ctx,teamPath(location.root,sid),redact).view(a)
+          const idleList=!agent&&a.action==='ai'&&a.op==='list'
+          if(a.action!=='view'&&((!agent&&!idleList)||!h.origin))throw Error()
+          if(idleList){
+            if(h['x-crew-ui']!=='1'||session.header?.parentSession||session.id!==sid)throw Error()
+            const rows=links().rows.map(({name,status,kind})=>({name,status,kind}))
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,idle:true,rows}));return
+          }
+          if(['ai','setRole'].includes(a.action)&&(h['x-crew-ui']!=='1'||session.header?.parentSession))throw Error()
+          const apps=a.action==='ai'?nativeApps(ctx,true).apps:null
+          if(apps&&['pool','discover'].includes(a.op)){
+            const b=bridge(ctx,teamPath(location.root,sid),redact),available=await doubaoModels()
+            const info=b.view(a.op==='pool'?{...a.row,action:'pool',available}:{})
+            const allocation=info.members.find(x=>x.id==='doubao').allocation
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,available,allocation,names:skillNames()}));return
+          }
+          if(apps&&['direct','checkDirect'].includes(a.op)){
+            const {member,key,text,taskId}=a.row
+            if(!['doubao','dumate'].includes(member)&&!links().rows.some(r=>r.pin&&r.enabled&&r.id===member)||typeof key!=='string'||!/^[-a-f0-9]{36}$/.test(key))throw Error()
+            const b=bridge(ctx,teamPath(location.root,sid),redact)
+            const request=a.op==='direct'?{action:'external',employeeId:member,title:'应用卡片消息',requirement:text,idempotencyKey:'card:'+key}:{action:'status',taskId,waitSec:0}
+            const t=await b.act(request,{agent,signal:AbortSignal.timeout(240000)})
+            if(t.member!==member)throw Error()
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,taskId:t.taskId,status:t.status,answer:t.untrustedText,more:t.nextOffset!=null}));return
+          }
+          if(apps&&a.op==='sendMail'&&redact(a.row.text)!==a.row.text)throw Error()
+          if(apps&&a.op==='app'&&a.row.route!==false&&!apps.some(x=>x.name===a.row.name&&x.routes.some(r=>r.provider===a.row.route.provider&&r.model===a.row.route.model)))throw Error()
+          const probe=apps&&a.op==='probe'?await handshake(a.row.id,a.row.pin,a.row.session===true):null
+          const v=apps?{...links(probe?'list':a.op,a.row,true),catalog:apps,background:detect(),dumate:dumateStatus(),probe}:bridge(ctx,teamPath(location.root,sid),redact).view(a)
           res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(v))
         }catch{res.writeHead(400);res.end('{"ok":false}')}
         return
@@ -900,6 +939,7 @@ export function apply(ctx,config={}){
           let body='';for await(const chunk of req){body+=chunk;if(body.length>2048)throw Error()}
           const {sid,file,version}=JSON.parse(body)
           let result=await thread(ctx,sid,record)
+          if(!file)result.externalCrew=external
           if(!file)for(const f of result.files)f.wgId=createHash('sha256').update(JSON.stringify([sid,f.sid,f.path,f.version])).digest('hex')
           if(file){
             const hit=result.files.find(x=>x.path===file&&x.version===version)

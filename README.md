@@ -16,6 +16,19 @@
 
 *封面和动图使用虚构任务演示协作过程，并非实时录屏。* [查看静态图](docs/handoff.png)
 
+## 应用接入（rc.63 预发布）
+
+设置页新增 AI 接入管理、动态岗位、技能副本授权和交付校验。豆包已在隔离环境验证文件收发。TRAE CN、DuMate 和 WorkBuddy 的后台接入仍为实验功能，尚未通过完整问答验收。检测到程序或握手成功不等于可派单，实际使用还需登录和宿主授权。
+
+自动列出全部宿主允许的子代理路由，新供应商无须改工作群。TRAE CN 和 TRAE 分开，MiniMax 支持直连或 OFM 的 `minimax/…` 模型，WorkBuddy 可展开查看各条路由。GPT Dot 的登录状态看下方外部成员，跨账号另需本会话授权。原生与外部是同一账号的不同入口，不能重复派发。未开放的应用仅提示配置，不代表实际安装或可用。
+
+工作群 → 成员 → 外部成员管理，或调用 `workgroup_staff` 的 `harness`。`native.apps` 是原生子代理，`members` 是外部成员，两者不可混用。
+
+- WorkBuddy、TRAE：复用 DSH 已允许的 `provider` 和 `model`，不控制桌面窗口。主控核实费用和权限，按 `workPlan` → 显式创建对应路由就绪子代理 → `workBind` → `delegate`（指定 `nativeApp` 为 `WorkBuddy` 或 `TRAE`）执行。定向派单要求已绑定的在线实例，路由不符返回 `EAPP_ROUTE`，不会改投。只装桌面软件不会自动开放模型。
+- 豆包：设置 `WORKGROUP_DOUBAO_EXE` 和 `WORKGROUP_DOUBAO_STATUS`，后者为可信检测程序写出的 JSON（`ok` 为 true，`at` 为最近 26 小时内的 ISO 时间）。CLI 需支持本项目使用的模型和 JSON 回执。
+- DuMate：通过环境变量提供 `DUMATE_API_KEY`、`DUMATE_USER_ID`、`DUMATE_ROUTE` 和 `DUMATE_DEVICE_ID`。不从桌面客户端提取登录态。发送任务会将正文交给相应平台，可能消耗额度。外部派单须由调度插件提供 `workgroup/external-slot` 授权，未加载时拒绝派遣。
+- 可选本地配置：在 `DSH_PROFILE_DIR` 下新建 `workgroup-apps.json`，或用 `WORKGROUP_APPS` 指定绝对路径。示例 `{"providers":{"my-ide":"我的助手","studio-cn":"TRAE"}}`，键为 DSH 供应商 ID；只能映射已授权路由。`tools` 可指定本地工具根目录（对应 `WORKGROUP_TOOLS`）。不要把本机配置或密钥放进仓库。
+
 ## 六个视图
 
 | 页面 | 用途 |
@@ -41,7 +54,7 @@
 ## 安装与卸载
 
 1. 准备支持插件的 DSH Desktop 和下文列出的宿主服务。升级前保留原安装包。
-2. 从 [rc.45 发布页](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.45) 下载 **dsh-workgroup-room3-3.0.0-rc.45.tgz**，不要选 Source code。用 **DSH 插件管理器**在实际使用的 Profile 中安装或替换旧版本，无需编译。源码用户也可自行构建后运行 `npm pack --ignore-scripts`。
+2. 从 [rc.63 发布页](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.63) 下载 **dsh-workgroup-room3-3.0.0-rc.63.tgz**，不要选 Source code。用 **DSH 插件管理器**在实际使用的 Profile 中安装或替换旧版本，无需编译。源码用户也可自行构建后运行 `npm pack --ignore-scripts`。
 3. 通过插件管理器确认版本并启用。在空闲时按管理器提示重新加载，打开侧栏「工作群」。先在测试群核对，不要用正式任务试派发。
 4. 卸载时，在插件管理器停用并移除此包，按提示重载。如需回退，安装已备份的兼容版本。不手动删除会话、工作群数据或旧插件配置。
 

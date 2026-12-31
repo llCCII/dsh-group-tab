@@ -85,7 +85,7 @@ export function lookOf(member) {
       ...(CHARACTER_FAMILIES.has(brand) ? { modelVariant: variant ? instance % MODEL_VARIANTS.length : 0 } : variant || {}),
     }
   }
-  const seat = m.seat
+  const seat = 'roleSeat' in m ? m.roleSeat : m.seat
   if (Number.isInteger(seat) && seat >= 0 && seat <= 6) return ROLE_LOOKS[seat]
   if (m.mentorId) {
     const h = hashId(m.id)

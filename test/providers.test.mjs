@@ -4,7 +4,22 @@ import {mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {dirname,join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {bridge,deliver,dumate,members} from '../lib/harness.mjs'
-import {registerProvider} from '../lib/providers.mjs'
+import {registerProvider,nativeApps,matchesApp} from '../lib/providers.mjs'
+
+test('应用只映射宿主授权路由，撤回立即失效，配置不暴露',t=>{
+  const p=join(fixture(t),'apps.json')
+  env(t,{WORKGROUP_APPS:p})
+  writeFileSync(p,JSON.stringify({providers:{studio:'TRAE',custom:'助手'},tools:'not-shared'}))
+  let rows=[{provider:'workbuddy-main',model:'m',other:'not-shared'},{provider:'studio',model:'x'},{provider:'custom',model:'z'}]
+  const ctx={get:()=>({allowedRoutes:()=>rows})}
+  assert.ok(matchesApp(ctx,'WorkBuddy',rows[0]))
+  assert.ok(matchesApp(ctx,'TRAE',rows[1]))
+  assert.ok(matchesApp(ctx,'助手',rows[2]))
+  assert.ok(!matchesApp(ctx,'TRAE',rows[0]))
+  assert.ok(!JSON.stringify(nativeApps(ctx)).includes('not-shared'))
+  const old=rows[1];rows=[];assert.ok(!matchesApp(ctx,'TRAE',old))
+  writeFileSync(p,'{');assert.ok(nativeApps(ctx).warning)
+})
 
 const base=realpathSync(dirname(fileURLToPath(import.meta.url)))
 function fixture(t){
@@ -19,6 +34,16 @@ function env(t,values){
     t.after(()=>{if(before===undefined)delete process.env[key];else process.env[key]=before})
   }
 }
+
+test('全量发现包含未知供应商，TRAE CN 不并入国际，网关拆分且去重',t=>{
+  env(t,{WORKGROUP_APPS:join(fixture(t),'none.json')})
+  const rows=['trae-cn-direct','trae','ofm-gateway','gpt-dot','new-vendor','new-vendor'].map(provider=>({provider,model:provider==='ofm-gateway'?'minimax/MiniMax-M3':'m'}))
+  const ctx={get:()=>({allowedRoutes:()=>rows})}
+  for(const [i,name] of ['TRAE CN','TRAE','MiniMax','GPT Dot','new-vendor'].entries())assert.ok(matchesApp(ctx,name,rows[i]))
+  assert.equal(matchesApp(ctx,'TRAE',rows[0]),false)
+  assert.equal(nativeApps(ctx).apps.find(a=>a.name==='new-vendor').routes.length,1)
+  assert.ok(nativeApps({get(){throw Error()}}).warning)
+})
 
 test('目录支持配置路径，默认仍查旧路径；读目录不发送',t=>{
   const root=fixture(t),state=join(root,'storages','gpt-dot'),status=join(root,'quota-claim'),bin=join(root,'doubao-cli','bin','doubao-cli-2.41.1-win-x64')

@@ -458,7 +458,26 @@ export function placeOfficeMembers(members){
   }
   return result
 }
+export function officeSeats(rows,activity,root,previous){
+  const keys=new Set(),next=new Map(),used=new Set()
+  const active=rows.filter(m=>!m.officeDone&&m.state!=='resting').map(m=>{
+    const employee=activity.get(m.id)?.employeeId
+    const key=employee&&!keys.has(employee)?employee:'sid:'+m.id
+    keys.add(key)
+    const seat=m.id===root?0:m.mentorId?null:previous.get(key)??null
+    if(seat!=null)used.add(seat)
+    return {m,key,seat}
+  })
+  const out=active.map(({m,key,seat})=>{
+    if(seat==null&&!m.mentorId)seat=[1,2,3,4,5,6].find(n=>!used.has(n))??null
+    if(seat){used.add(seat);next.set(key,seat)}
+    return {...m,seat,roleSeat:m.seat,seatPromoted:m.seat==null&&seat!=null,signal:null}
+  })
+  previous.clear();for(const [key,n] of next)previous.set(key,n)
+  return out
+}
 export function projector(root,core){
+  const assigned=new Map()
   let bridge=createWG1(root),events=[],rev=-1,paused,targets=new Map(),tasks=new Map(),members=new Map(),last
   const observations=new Map(),memberRoles=new Map(),officeEncounters=createOfficeEncounters(root),revivals=new Map()
   const readKey='wg1:read:'+root
@@ -639,7 +658,8 @@ export function projector(root,core){
     const coordinatedDiscussion=s.coordinatedDiscussion===true
     const topics=coordinatedDiscussion?list(s.topics).filter(t=>local(t,root)&&visible.has(t.id)):[]
     const numbered=modelSeats(people,activity,s.blind)
-    return last={...next,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:numbered,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
+    const officeMembers=officeSeats(numbered,activity,root,assigned)
+    return last={...next,officeMembers,encounters:officeEncounters(s,now),coordinatedDiscussion,topics,highlights,members:numbered,unread:messages.filter(m=>m.unread).length,delivered:!s.readOnly&&!s.paused,messages,files:files.map(f=>({id:f.id,name:f.name,version:f.version,at:f.at,authorId:f.sid,state:'审核未知'})),effects:[...effects,...fx]}
   }
 }
 
@@ -668,7 +688,7 @@ export function createRoom(R,core,scene,paint){
     const act=wgActions(snapshot.root,()=>live.current,{...ops,markRead:(id,ids)=>setView(session(snapshot,Date.now(),ids||[id]))})
     const onAction=a=>office&&a?.type==='openMessage'?act({...a,payload:{office:true}}):act(a)
     // One delivered ticket must not trigger the whole team's finale.
-    const sceneView=office?{...view,members:placeOfficeMembers(view.members.filter(m=>!m.officeDone)).map(m=>({...m,signal:null})),effects:view.effects.filter(e=>!['bubble','arrive','leave','celebrate','recall'].includes(e.type))}:view
+    const sceneView=office?{...view,members:view.officeMembers,effects:view.effects.filter(e=>!['bubble','arrive','leave','celebrate','recall'].includes(e.type))}:view
     return R.createElement(office?Scene:Chat,{view:sceneView,onAction,openBoard:ops.openBoard,openCabinet:ops.openCabinet,tasks:snapshot.board??[],focusMessageId:snapshot.focusMessageId,reducedMotion:!office&&(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false),
       ...(office?{encounters:view.encounters,encounterScope:JSON.stringify([snapshot.root,snapshot.encounterEpoch??null])}:{})})
   }

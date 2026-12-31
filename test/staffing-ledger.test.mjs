@@ -91,10 +91,12 @@ for(const transfer of [false,true])test(transfer?'cold handoff preserves employe
  const events=[{type:'user/message',sessionId:child,data:{source:{kind:'skill-catalog',form:'catalog',entries:[{name:'dataset-health-audit',description:'available from host, not disk'},{name:'old-retired',description:'stale'}]}}}]
  const agent=id=>({id,status:'idle',model:{current:()=>({provider:'fake',model:'fake'})},session:{id,header:{cwd:dir},snapshotEvents:()=>id===child?events:[]}})
  const lead=agent(root),worker=agent(child)
+ worker.model.current=()=>({provider:'workbuddy-test',model:'fake'})
  const agents=new Map([[root,lead],[child,worker]])
  const sent=[]
  let verified=false
  const ctx={get(name){
+  if(name==='subagentModelSelection')return {allowedRoutes:()=>[worker.model.current()]}
   if(name==='agents')return agents
   if(name==='profileContext')return {dir:join(dir,'test-profile')}
   if(name==='workgroupCrewEvidence')return {verifiedDelivery:(from,ticket,to,tag)=>verified&&from===lead&&ticket==='T1'&&to===child&&tag.startsWith('WG-'),verifiedAcceptance:(from,ticket,to,tag)=>verified&&from===lead&&ticket==='T1'&&to===child&&tag.startsWith('WG-')?{eventId:'accepted-test-1'}:null}
@@ -126,7 +128,9 @@ for(const transfer of [false,true])test(transfer?'cold handoff preserves employe
   }
   Object.assign(worker,{status:undefined,activity:'inactive'})
   assert.equal((await invoke({action:'workPlan',...work})).reuseChildId,child)
- const delivered=await invoke({action:'delegate',...work,requirement:'制作PPT',requiredSkillIds:['dataset-health-audit']})
+ assert.equal((await invoke({action:'delegate',...work,nativeApp:'TRAE',requirement:'制作PPT'})).note,'EAPP_ROUTE')
+ assert.equal(sent.length,0)
+ const delivered=await invoke({action:'delegate',...work,nativeApp:'WorkBuddy',requirement:'制作PPT',requiredSkillIds:['dataset-health-audit']})
  assert.ok(delivered.ok,JSON.stringify(delivered));assert.ok(delivered.row.dispatchId)
  assert.match(sent[0], /dataset-health-audit/)
  const competing={...work,workItemId:'competing'}
