@@ -31,6 +31,10 @@ test('内部全选、限定组、清空与恢复；按实时目录拦截工作�
   const file=join(dir,'workgroup-ai.json')
   writeFileSync(file,JSON.stringify({rev:'old',rows:[],apps:{sample:a,other:false}}));rows=[a,b,c]
   assert.deepEqual(selected(),[a]);save('inherit');assert.deepEqual(selected(),[a,b]);assert.equal(links().apps.other,false)
+  save('group',[a,b]);rows=[]
+  const forget=route=>links('models',{mode:'forget',name:'sample',route,rev:links().rev,routes:[c]},true)
+  assert.throws(()=>forget(c));forget(a);assert.deepEqual(links().apps.sample,[b]);rows=[a,b,c]
+  assert.deepEqual(selected(),[b]);forget(b);assert.equal(links().apps.sample,false);assert.deepEqual(selected(),[])
   writeFileSync(file,'{');assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[])
 })
 
@@ -84,6 +88,9 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   await button(render(),'重新检测').onClick()
   assert.match(JSON.stringify(render()),/目录恢复后也不自动启用/)
   assert.equal(button(render(),'恢复默认全选').disabled,true)
+  assert.match(JSON.stringify(render()),/目录未列出的固定选择/)
+  await button(render(),'撤回此选择').onClick()
+  assert.equal(request.row.mode,'forget');assert.equal(request.row.route.model,'b');assert.equal(request.row.name,'sample')
   assert.equal(button(render(),'全部取消').disabled,false)
   await button(render(),'全部取消').onClick();assert.equal(request.row.mode,'none')
 })

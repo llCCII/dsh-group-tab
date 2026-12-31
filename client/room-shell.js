@@ -463,12 +463,18 @@ function pcDeep(color) {
     const existing=data?.rows.find(x=>x.id===draft.id)
     const reserved=existing?.kind==='mail'||!!existing?.pin
     const [query,search]=R.useState(''),[advanced,expand]=R.useState(false)
+    const matches=(name,r)=>[name,r.provider,r.model].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+    const missing=Object.entries(data?.apps||{}).flatMap(([name,saved])=>{
+      const live=data.catalog?.find(g=>g.name===name)?.routes||[]
+      return [saved].flat().filter(r=>typeof r?.provider==='string'&&typeof r.model==='string'&&matches(name,r)&&!live.some(x=>x.provider===r.provider&&x.model===r.model))
+        .map(({provider,model})=>h('div',{key:JSON.stringify([name,provider,model])},name+' · '+provider+' / '+model+' ',btn('撤回此选择',()=>act('models',{mode:'forget',name,route:{provider,model}}),false,pending)))
+    })
     let total=0,chosen=0
     const cards=(data?.catalog||[]).map(({name,routes})=>{
       const saved=Object.hasOwn(data.apps,name)?data.apps[name]:data.none?false:undefined
       const selected=routes.filter(r=>saved===undefined||[saved].flat().some(p=>p?.provider===r.provider&&p.model===r.model))
       total+=routes.length;chosen+=selected.length
-      const visible=routes.filter(r=>[name,r.provider,r.model].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+      const visible=routes.filter(r=>matches(name,r))
       if(!visible.length)return null
       const set=rows=>act('models',{mode:'group',name,routes:rows})
       const filtered=visible.length!==routes.length,shown=new Set(visible),picked=new Set(selected)
@@ -489,7 +495,8 @@ function pcDeep(color) {
       query.trim()?btn('清除搜索，显示全部模型',()=>search('')):h('div',null,
         btn('恢复默认全选',()=>act('models',{mode:'all'}),false,pending||!total),btn('全部取消',()=>act('models',{mode:'none'}),false,pending||!data)),
       data&&h('small',null,!total?'当前目录为空。全部取消会清除已保存的选择，目录恢复后也不自动启用。'+(data.none?'当前默认不选。':'当前默认全选。'):data.none?'新增供应商默认不选。固定选择的组不会自动加入新模型。':'新增供应商默认全选。固定选择的组不会自动加入新模型。'),
-      !cards.length&&h('p',null,!data?'等待读取':total?'没有匹配的模型':'未读取到授权路由，请检查 DSH 子代理模型设置。'),...cards,
+      missing.length>0&&h('details',{open:true},h('summary',null,'目录未列出的固定选择 · '+missing.length),h('p',null,'当前不可派工。目录恢复时可能重新生效。撤回最后一项会停用该组；重新选择本组模型也会覆盖旧选择。'),...missing),
+      !cards.length&&(!missing.length||!total)&&h('p',null,!data?'等待读取':total?'没有匹配的模型':'未读取到授权路由，请检查 DSH 子代理模型设置。'),...cards,
       h('h4',null,'外接模型与应用'),
       h('p',null,'外接授权独立管理。后台员工按任务启动，不操作桌面。先用厂商命令行登录。仅测试可信路径，程序以本机用户权限运行，可访问文件和网络。'),
       h('details',null,h('summary',null,'本群主力与辅助 · 动态调度'),

@@ -60,6 +60,17 @@ for(const external of [false,true])test('isolated profile: '+(external?'existing
   assert.equal((await settings('models',{mode:'all',rev:none.rev})).status,200)
   if(!external)assert.deepEqual(await ready(),['宿主允许，未探测 fixture/one','宿主允许，未探测 fixture/two'])
   assert.equal((await decision(second)).kind,'allow')
+  const beforeLoss=await (await settings('list')).json()
+  const fixed=await (await settings('models',{...selection,rev:beforeLoss.rev})).json()
+  routes=[]
+  const remove={mode:'forget',name:'fixture',route:first,rev:fixed.rev}
+  assert.equal((await settings('models',{...remove,route:second})).status,400)
+  const removed=await (await settings('models',remove)).json()
+  assert.equal(removed.apps.fixture,false)
+  assert.equal((await settings('models',remove)).status,409)
+  routes=[first,second]
+  assert.equal((await decision(first)).kind,'deny');assert.equal((await decision(second)).kind,'deny')
+  assert.equal((await settings('models',{mode:'all',rev:removed.rev})).status,200)
   const desktop=async(extra={})=>fetch(origin+'/workgroup-room3/api/crew',{method:'POST',headers:{'X-Crew-UI':'1','X-Room':'1','Content-Type':'application/json',...extra},body:JSON.stringify({sid,action:'view'})})
   const bridged=await desktop()
   assert.equal(bridged.status,external?409:403)
