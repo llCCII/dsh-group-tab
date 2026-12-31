@@ -15230,7 +15230,7 @@ function MathFlow({sid,sidebar}) {
       const set=rows=>act('models',{mode:'group',name,routes:rows})
       const filtered=visible.length!==routes.length,shown=new Set(visible),picked=new Set(selected)
       return h('details',{key:name,open:query.trim()?true:undefined,style:{padding:'6px 0',borderBottom:'1px solid var(--edge)'}},
-        h('summary',null,name+' · '+selected.length+'/'+routes.length),
+        h('summary',null,name+' · '+selected.length+'/'+routes.length+(saved===undefined?' · 跟随宿主':saved===false?' · 已停用':' · 固定选择')),
         btn(filtered?'选中匹配项':'本组全选',()=>set(routes.filter(r=>shown.has(r)||picked.has(r))),false,pending||visible.every(r=>picked.has(r))),
         btn(filtered?'取消匹配项':'本组清空',()=>set(selected.filter(r=>!shown.has(r))),false,pending||!visible.some(r=>picked.has(r))),
         ...visible.map(r=>h('label',{key:JSON.stringify([r.provider,r.model]),style:{display:'block',padding:'5px 0'}},
@@ -15242,7 +15242,9 @@ function MathFlow({sid,sidebar}) {
       h('h4',null,'DSH 内部模型 · 已选 '+chosen+'/'+total),
       h('p',null,'默认全选宿主允许的模型。本配置下所有工作群共享，勾选即保存，不改变宿主权限。登录、额度与费用需另核对。'),
       h('input',{type:'search',style:{...field,width:'100%',boxSizing:'border-box'},placeholder:'搜索供应商或模型','aria-label':'搜索内部模型',value:query,onChange:e=>search(e.target.value)}),
-      btn('恢复默认全选',()=>act('models',{mode:'all'}),false,pending||!total),btn('全部取消',()=>act('models',{mode:'none'}),false,pending||!total),
+      query.trim()?btn('清除搜索，显示全部模型',()=>search('')):h('div',null,
+        btn('恢复默认全选',()=>act('models',{mode:'all'}),false,pending||!total),btn('全部取消',()=>act('models',{mode:'none'}),false,pending||!total)),
+      total>0&&h('small',null,data.none?'新增供应商默认不选。固定选择的组不会自动加入新模型。':'新增供应商默认全选。固定选择的组不会自动加入新模型。'),
       !cards.length&&h('p',null,!data?'等待读取':total?'没有匹配的模型':'未读取到授权路由，请检查 DSH 子代理模型设置。'),...cards,
       h('h4',null,'外接模型与应用'),
       h('p',null,'外接授权独立管理。后台员工按任务启动，不操作桌面。先用厂商命令行登录。仅测试可信路径，程序以本机用户权限运行，可访问文件和网络。'),

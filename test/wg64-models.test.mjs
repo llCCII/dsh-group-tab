@@ -54,6 +54,7 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   const inputs=x=>[...(x?.type==='input'?[x.p]:[]),...(x?.children||[]).flatMap(inputs)]
   render();effects[0]();await new Promise(setImmediate)
   const page=render(),boxes=inputs(page).filter(p=>p.type==='checkbox')
+  assert.match(JSON.stringify(page),/跟随宿主/);assert.match(JSON.stringify(page),/恢复默认全选/)
   assert.match(JSON.stringify(page),/外接模型与应用/);assert.deepEqual(boxes.map(b=>b.checked),[true,true])
   boxes[1].onChange({target:{checked:false}});await new Promise(setImmediate)
   assert.equal(request.op,'models');assert.equal(request.row.rev,'r1');assert.equal(request.row.routes.length,1);assert.equal(request.row.routes[0].model,'a')
@@ -62,12 +63,15 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   inputs(page).find(v=>v.type==='search').onChange({target:{value:'sample b'}})
   const findButton=x=>x?.type==='button'&&x.children[0]==='取消匹配项'?x:x?.children?.map(findButton).find(Boolean)
   const filtered=render()
+  assert.doesNotMatch(JSON.stringify(filtered),/恢复默认全选|全部取消/)
+  assert.match(JSON.stringify(filtered),/清除搜索，显示全部模型/)
   assert.equal(inputs(filtered).filter(p=>p.type==='checkbox').length,1)
   data.rev='r2';data.apps={sample:[b]}
   await findButton(filtered).p.onClick()
   assert.deepEqual(calls.slice(-2).map(x=>x.op),['models','list'])
   assert.deepEqual(Array.from(calls.at(-2).row.routes,x=>x.model),['a'])
   assert.match(JSON.stringify(render()),/本次更改未保存/)
+  assert.match(JSON.stringify(render()),/固定选择/)
   assert.equal(inputs(render()).find(p=>p.type==='checkbox').checked,true)
   await findButton(render()).p.onClick();assert.equal(request.row.rev,'r2');assert.equal(request.row.routes.length,0)
 })
