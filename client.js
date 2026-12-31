@@ -15219,13 +15219,14 @@ function MathFlow({sid,sidebar}) {
     async function sendDirect(member){
       const prev=direct[member]||{},key=prev.key||crypto.randomUUID(),row={...prev,key,member}
       if(pending||(!prev.taskId&&!prev.text?.trim()))return
-      wait(true);setDirect({...direct,[member]:row})
+      const update=value=>setDirect(current=>({...current,[member]:value}))
+      wait(true);update(row)
       try{
         const offset=prev.nextOffset??0
         const v=await post(sidebar,'workgroup-room3/api/harness',{sessionId:sid,action:'ai',op:prev.taskId?'checkDirect':'direct',row:prev.taskId?{member,key,taskId:prev.taskId,offset}:{member,key,text:prev.text}})
         if(!v.ok||!v.taskId||prev.taskId&&prev.taskId!==v.taskId)throw Error()
-        setDirect({...direct,[member]:{...row,...v,answer:(offset?prev.answer:'')+(v.answer||'')}})
-      }catch{setDirect({...direct,[member]:{...row,status:'未确认。检查连接、本群派遣范围和授权；先核对任务，避免重复发送。'}})}finally{wait(false)}
+        update({...row,...v,answer:(offset?prev.answer:'')+(v.answer||'')})
+      }catch{update({...row,status:prev.taskId?'读取失败，已保留原任务和已读内容，请重试读取。':'未确认。检查连接、本群派遣范围和授权；先核对任务，避免重复发送。'})}finally{wait(false)}
     }
     async function act(op,row={}){
       if(pending)return
@@ -15303,7 +15304,7 @@ function MathFlow({sid,sidebar}) {
           data.dumate.invalid.length>0&&h('p',null,'格式异常：'+data.dumate.invalid.join('、')),
           h('p',null,'在宿主环境中配置后重新启动宿主。不要把密钥粘贴到消息框。')),
         h('p',null,'仅限已配置的连接，遵守群授权。点击发送即同意外发以下文本，可能计费。'),
-        h('textarea',{style:{...field,width:'100%'},disabled:!!d.key,maxLength:1000,value:d.text||'',onChange:e=>setDirect({...direct,[member]:{text:e.target.value}})}),
+          h('textarea',{style:{...field,width:'100%'},disabled:!!d.key,maxLength:1000,value:d.text||'',onChange:e=>{const text=e.target.value;setDirect(current=>({...current,[member]:{text}}))}}),
         btn(d.nextOffset?'读取下一段':d.taskId?'读取结果':'确认发送',()=>sendDirect(member),true,pending||(!d.taskId&&(!d.text?.trim()||member==='dumate'&&!data?.dumate?.ready))),
         d.key&&btn('清空表单（不取消任务）',()=>setDirect({...direct,[member]:{}}),false,pending),
         h('div',null,d.status),h('pre',{style:{whiteSpace:'pre-wrap'}},d.answer,d.more?d.nextOffset?'…还有后续内容':'…完整结果见工作群任务':''))}),

@@ -79,7 +79,7 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
 test('外接直发长回复：翻页失败保留首段，重试仅查询原任务，不重新外发',async()=>{
   let i=0
   const state=[],calls=[],answers=[{taskId:'T1'},{taskId:'T1',answer:'前段',nextOffset:4000,more:true},{taskId:'T2',answer:'其他任务'},{taskId:'T1',answer:'后段',nextOffset:null,more:false}]
-  const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=x]},useEffect(){}}
+  const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=typeof x==='function'?x(state[id]):x]},useEffect(){}}
   const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
   const post=async(_,url,v)=>{calls.push(v);return {ok:true,...answers.shift()}}
   const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post,crypto:{randomUUID:()=>'key'}})
@@ -87,7 +87,12 @@ test('外接直发长回复：翻页失败保留首段，重试仅查询原任�
   const find=(x,type,label)=>x?.type===type&&(!label||x.children[0]===label)?x:x?.children?.map(y=>find(y,type,label)).find(Boolean)
   find(render(),'textarea').p.onChange({target:{value:'问题'}})
   const click=label=>find(render(),'button',label).p.onClick()
-  await click('确认发送');await click('读取结果');await click('读取下一段')
+  const drafts=x=>[...(x?.type==='textarea'?[x.p]:[]),...(x?.children||[]).flatMap(drafts)]
+  const sending=click('确认发送')
+  drafts(render())[1].onChange({target:{value:'另一张卡片的草稿'}})
+  await sending;assert.equal(drafts(render())[1].value,'另一张卡片的草稿')
+  await click('读取结果');await click('读取下一段')
+  assert.match(JSON.stringify(render()),/读取失败/);assert.equal(drafts(render())[1].value,'另一张卡片的草稿')
   assert.match(JSON.stringify(render()),/前段/);assert.doesNotMatch(JSON.stringify(render()),/其他任务/)
   await click('读取下一段');assert.match(JSON.stringify(render()),/前段后段/)
   assert.deepEqual(calls.map(c=>c.op),['direct','checkDirect','checkDirect','checkDirect'])
