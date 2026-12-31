@@ -104,3 +104,24 @@ test('外接直发长回复：翻页失败保留首段，重试仅查询原任�
   assert.deepEqual(calls.slice(1).map(c=>c.row.offset),[0,4000,4000])
   assert.ok(calls.slice(1).every(c=>c.row.taskId==='T1'&&!('text' in c.row)))
 })
+
+test('共享收件箱：写入和检查回复期间保留下一条草稿，查询不附草稿',async()=>{
+  let i=0
+  const state=[],calls=[],effects=[],id='ai-demo'
+  const R={useState(v){const k=i++;if(!(k in state))state[k]=v;return [state[k],x=>state[k]=typeof x==='function'?x(state[k]):x]},useEffect:f=>effects.push(f)}
+  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
+  const post=async(_,url,v)=>{
+    calls.push(v)
+    return {ok:true,rev:'1',rows:[{id,kind:'mail',enabled:true}],desktop:[{id,name:'演示',dir:'sample'}],mail:v.op==='list'?null:{key:'k',answer:v.op==='readMail'?'收到':null}}
+  }
+  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post})
+  const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
+  const find=(x,label)=>x?.p?.placeholder===label||x?.type==='button'&&x.children[0]===label?x.p:x?.children?.map(y=>find(y,label)).find(Boolean)
+  render();effects[0]();await new Promise(setImmediate)
+  const draft=()=>find(render(),'输入消息，留空发送测试'),edit=value=>draft().onChange({target:{value}})
+  edit('第一条');const write=find(render(),'写入消息').onClick();edit('新草稿');await write
+  assert.equal(draft().value,'新草稿');assert.equal(calls.at(-1).row.text,'第一条')
+  const read=find(render(),'检查回复').onClick();edit('第二条');await read
+  assert.equal(draft().value,'第二条');assert.equal(calls.at(-1).row.key,'k');assert.ok(!('text' in calls.at(-1).row))
+  await find(render(),'写入消息').onClick();assert.equal(draft().value,'')
+})
