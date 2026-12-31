@@ -155,7 +155,7 @@ export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
           t.tokens>0&&h('small',null,'可归属用量：'+t.tokens.toLocaleString()+' Token'),
           t.lastReturn&&h('div',null,'最近退回或重开：'+(t.lastReturn.text||'未附说明')),
           t.loaded?.length>0&&h('div',null,'已加载：'+t.loaded.join('、')),
-          t.experienceRefs?.length>0&&h('div',null,'最近备选经验（不代表已采用或有效）：',t.experienceRefs.map(r=>(r.source==='profile'?'已验证通用方法 ':'本范围参考 ')+r.id).join('、')),
+          t.experienceRefs?.length>0&&h('div',null,'本轮经验（验收结果不证明方法有效）：',t.experienceRefs.map(r=>(r.source==='profile'?'已验证通用方法 ':'本范围参考 ')+r.id+(r.reason?' · 声明采用：'+r.reason:' · 仅备选')).join('、')),
           t.loadFailed?.length>0&&h('div',null,'加载失败：'+t.loadFailed.join('、')),
           t.used?.length>0&&h('div',null,'提交时声明采用：'+t.used.join('、')),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))

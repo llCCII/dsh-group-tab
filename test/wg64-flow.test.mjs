@@ -38,7 +38,7 @@ function fixture(t){
 }
 
 test('只展示当前工单备选经验的编号和来源，不带原文、不把准备当采用',async t=>{
-  const {view,start,receipt}=fixture(t),crewTaskId=await start('A')
+  const {view,start,receipt,act,ok,proof}=fixture(t),crewTaskId=await start('A')
   const args={action:'workPrepare',requestId:'req',workItemId:'item',employeeId:'dsh-default-01'}
   const work={...args,tag:'WG-0123456789abcdef',crewTaskId,childSid:'A'}
   const prepare=childSid=>receipt('R','workgroup_staff',args,JSON.stringify({ok:true,work:{...work,childSid},experienceRefs:[
@@ -46,6 +46,14 @@ test('只展示当前工单备选经验的编号和来源，不带原文、不�
   prepare('B');assert.deepEqual(view().tasks[0].experienceRefs,[])
   prepare('A');const row=view().tasks[0]
   assert.deepEqual(row.experienceRefs,[{id:'m-1',source:'profile'},{id:'e-2',source:'scope'}]);assert.deepEqual(row.used,[])
+  assert.match(await ok('A','view',crewTaskId),/m-1/);assert.doesNotMatch(await ok('B','view',crewTaskId),/m-1/)
+  const choice={id:'m-1',reason:'复用验证步骤'}
+  proof('A')
+  for(const experienceUse of [[choice,choice],[{...choice,id:'other'}],[{...choice,reason:'private'}]])assert.equal((await act('A','submit',crewTaskId,{experienceUse})).ok,false)
+  await ok('A','submit',crewTaskId,{experienceUse:[choice]})
+  assert.equal(view().tasks[0].experienceRefs[0].reason,choice.reason)
+  await ok('R','rework',crewTaskId,{text:'补测'})
+  assert.deepEqual(view().tasks[0].experienceRefs,[])
 })
 
 test('用量优先宿主总数，区分缓存零值和缺报，异常来源不计入工单',async t=>{
