@@ -47,6 +47,21 @@ export function boardSummary(crew,sid){
   return {count,blocks}
 }
 export function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+export function repeatedReturns(crew,sid){
+  const groups=new Map()
+  for(const t of scopedRows(crew,sid).values()){
+    const event=t.lastReturn
+    if(!t.kind||!t.ownerId||event?.ownerId!==t.ownerId||!['reject','rework'].includes(event.action)||typeof event.text!=='string')continue
+    const reason=event.text.trim().replace(/\s+/g,' ')
+    if(!reason)continue
+    const key=JSON.stringify([t.employeeId||t.ownerId,t.kind,reason])
+    if(!groups.has(key))groups.set(key,{name:t.owner||t.employeeId||'成员',kind:t.kind,reason,ids:[],accepted:0})
+    const group=groups.get(key);group.ids.push(t.id)
+    if(['已验收','已交付'].includes(t.state))group.accepted++
+  }
+  return [...groups.values()].filter(g=>g.ids.length>1).sort((a,b)=>b.ids.length-a.ids.length).slice(0,5)
+    .map(g=>[g.name+' · '+g.kind,g.reason.length>120?g.reason.slice(0,120)+'…':g.reason,g.ids.slice(0,5).join('、'),g.accepted+'/'+g.ids.length])
+}
 export function roleHistory(crew,sid){
   const byRole=new Map()
   for(const t of scopedRows(crew,sid).values()){

@@ -5869,6 +5869,21 @@ function boardSummary(crew,sid){
   return {count,blocks}
 }
 function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+function repeatedReturns(crew,sid){
+  const groups=new Map()
+  for(const t of scopedRows(crew,sid).values()){
+    const event=t.lastReturn
+    if(!t.kind||!t.ownerId||event?.ownerId!==t.ownerId||!['reject','rework'].includes(event.action)||typeof event.text!=='string')continue
+    const reason=event.text.trim().replace(/\s+/g,' ')
+    if(!reason)continue
+    const key=JSON.stringify([t.employeeId||t.ownerId,t.kind,reason])
+    if(!groups.has(key))groups.set(key,{name:t.owner||t.employeeId||'成员',kind:t.kind,reason,ids:[],accepted:0})
+    const group=groups.get(key);group.ids.push(t.id)
+    if(['已验收','已交付'].includes(t.state))group.accepted++
+  }
+  return [...groups.values()].filter(g=>g.ids.length>1).sort((a,b)=>b.ids.length-a.ids.length).slice(0,5)
+    .map(g=>[g.name+' · '+g.kind,g.reason.length>120?g.reason.slice(0,120)+'…':g.reason,g.ids.slice(0,5).join('、'),g.accepted+'/'+g.ids.length])
+}
 function roleHistory(crew,sid){
   const byRole=new Map()
   for(const t of scopedRows(crew,sid).values()){
@@ -5968,7 +5983,7 @@ function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
     }
 }
 
-return Object.freeze({boardRows,boardSummary,pendingCount,roleHistory,submissionEta,TaskBoard})})(),
+return Object.freeze({boardRows,boardSummary,pendingCount,repeatedReturns,roleHistory,submissionEta,TaskBoard})})(),
 dsCore:(()=>{const module={exports:{}};
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -15969,6 +15984,9 @@ function MathFlow({sid,sidebar}) {
           h('details',null,h('summary',null,'本群岗位记录 · 已验收工单'),
             h('p',null,'首过指未返工即验收。仅计已加载且提交时声明采用的技能，不代表技能本身带来改善。'),
             rowsTable(['成员','类型','首过/验收','常用技能'],wgr3?.taskBoard?.roleHistory?.(snap.c,sid)||[])),
+          h('details',null,h('summary',null,'本群重复返工原因'),
+            h('p',null,'同岗位同类工单中，至少两单最近一次退回理由相同才列出。仅统计当前负责人收到的退回，最多展示五组、每组五个票号。请对照验收证据再决定是否更新方法。'),
+            rowsTable(['成员与类型','退回理由','关联工单','已验收/涉及'],wgr3?.taskBoard?.repeatedReturns?.(snap.c,sid)||[])),
           ...(snap.c.lessons||[]).map((x,i)=>h('p',{key:i},String(x))),
           (snap.c.profile||[]).length?rowsTable(['路线','样本','加权表现','耗时'],snap.c.profile.map(x=>[x.route,x.n,x.rate==null?'—':Number(x.rate).toFixed(1)+'%',x.ms==null?'—':Math.round(x.ms/1000)+' 秒'])):h('p',null,'暂无历史样本，不作排名。')),
         h('details',{style:tile},h('summary',null,'团队预设 · '+(p.roster?.length||0)+' 个岗位'),...(p.roster||[]).map(r=>h('p',{key:r.key},r.name,' · ',r.base,h('small',null,r.skills?.length?' · '+r.skills.join('、'): ' · 按需选技能')))),

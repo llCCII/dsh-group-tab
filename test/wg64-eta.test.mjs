@@ -1,6 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {submissionEta,boardRows,roleHistory} from '../client/task-board.js'
+import {submissionEta,boardRows,roleHistory,repeatedReturns} from '../client/task-board.js'
+
+test('重复退回按本群同岗位独立工单统计，排除接手前记录和盲审',()=>{
+  const t={id:'T1',kind:'开发',owner:'工程师',employeeId:'role',ownerId:'a',state:'已交付',lastReturn:{ownerId:'a',action:'reject',text:'缺少 回归'}}
+  const tasks=[t,t,{...t,id:'T2',state:'执行中',ownerId:'b',lastReturn:{ownerId:'b',action:'rework',text:' 缺少\n回归 '}},
+    {...t,id:'T3',root:'other'},{...t,id:'T4',ownerId:'c'},{...t,id:'T5',employeeId:'other'},{...t,id:'T6',kind:'调研'}]
+  assert.deepEqual(repeatedReturns({tasks},'room'),[['工程师 · 开发','缺少 回归','T1、T2','1/2']])
+  assert.deepEqual(repeatedReturns({tasks,blind:true},'room'),[])
+  assert.deepEqual(repeatedReturns({tasks:[t,t]},'room'),[])
+})
 
 test('同岗位不同实例按验收统计，不把加载、未验收或其他群算作采用',()=>{
   const t={state:'已交付',kind:'开发',owner:'工程师',ownerId:'a',employeeId:'role',rework:0,loaded:['x','y'],used:['x','x','z']}
