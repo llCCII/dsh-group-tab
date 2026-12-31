@@ -910,10 +910,10 @@ export function apply(ctx,config={}){
             const {member,key,text,taskId}=a.row
             if(!['doubao','dumate'].includes(member)&&!links().rows.some(r=>r.pin&&r.enabled&&r.id===member)||typeof key!=='string'||!/^[-a-f0-9]{36}$/.test(key))throw Error()
             const b=bridge(ctx,teamPath(location.root,sid),redact)
-            const request=a.op==='direct'?{action:'external',employeeId:member,title:'应用卡片消息',requirement:text,idempotencyKey:'card:'+key}:{action:'status',taskId,waitSec:0}
+            const request=a.op==='direct'?{action:'external',employeeId:member,title:'应用卡片消息',requirement:text,idempotencyKey:'card:'+key}:{action:'status',taskId,waitSec:0,offset:a.row.offset}
             const t=await b.act(request,{agent,signal:AbortSignal.timeout(240000)})
             if(t.member!==member)throw Error()
-            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,taskId:t.taskId,status:t.status,answer:t.untrustedText,more:t.nextOffset!=null}));return
+            res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,taskId:t.taskId,status:t.status,answer:t.untrustedText,more:t.nextOffset!=null,nextOffset:t.nextOffset??null}));return
           }
           if(apps&&a.op==='sendMail'&&redact(a.row.text)!==a.row.text)throw Error()
           if(apps&&a.op==='models'&&a.row.rev!==preferences().rev){

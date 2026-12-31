@@ -71,3 +71,22 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   assert.equal(inputs(render()).find(p=>p.type==='checkbox').checked,true)
   await findButton(render()).p.onClick();assert.equal(request.row.rev,'r2');assert.equal(request.row.routes.length,0)
 })
+
+test('外接直发长回复：翻页失败保留首段，重试仅查询原任务，不重新外发',async()=>{
+  let i=0
+  const state=[],calls=[],answers=[{taskId:'T1'},{taskId:'T1',answer:'前段',nextOffset:4000,more:true},{taskId:'T2',answer:'其他任务'},{taskId:'T1',answer:'后段',nextOffset:null,more:false}]
+  const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=x]},useEffect(){}}
+  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
+  const post=async(_,url,v)=>{calls.push(v);return {ok:true,...answers.shift()}}
+  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post,crypto:{randomUUID:()=>'key'}})
+  const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
+  const find=(x,type,label)=>x?.type===type&&(!label||x.children[0]===label)?x:x?.children?.map(y=>find(y,type,label)).find(Boolean)
+  find(render(),'textarea').p.onChange({target:{value:'问题'}})
+  const click=label=>find(render(),'button',label).p.onClick()
+  await click('确认发送');await click('读取结果');await click('读取下一段')
+  assert.match(JSON.stringify(render()),/前段/);assert.doesNotMatch(JSON.stringify(render()),/其他任务/)
+  await click('读取下一段');assert.match(JSON.stringify(render()),/前段后段/)
+  assert.deepEqual(calls.map(c=>c.op),['direct','checkDirect','checkDirect','checkDirect'])
+  assert.deepEqual(calls.slice(1).map(c=>c.row.offset),[0,4000,4000])
+  assert.ok(calls.slice(1).every(c=>c.row.taskId==='T1'&&!('text' in c.row)))
+})
