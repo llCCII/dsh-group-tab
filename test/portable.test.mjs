@@ -45,7 +45,9 @@ for(const external of [false,true])test('isolated profile: '+(external?'existing
   const reset=await (await settings('models',{mode:'inherit',name:'fixture',rev:saved.rev})).json()
   assert.deepEqual(reset.apps,{});assert.equal((await decision(second)).kind,'allow')
   assert.equal((await decision(first)).kind,'deny')
+  routes=[]
   const none=await (await settings('models',{mode:'none',rev:reset.rev})).json()
+  assert.equal(none.none,true)
   routes=[first,second]
   if(!external)assert.deepEqual(await ready(),[])
   assert.equal((await decision(first)).kind,'deny')

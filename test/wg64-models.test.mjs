@@ -45,7 +45,7 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   let i=0,request
   const state=[],effects=[],data={ok:true,rows:[],rev:'r1',apps:{},catalog:[{name:'sample',routes:[a,b]}]}
   const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=x]},useEffect:f=>effects.push(f)}
-  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
+  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick,_,disabled)=>h('button',{onClick,disabled},label)
   const calls=[]
   const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post:async(_,url,v)=>{
     request=v;calls.push(v)
@@ -79,6 +79,13 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   assert.doesNotMatch(JSON.stringify(render()),/本组恢复/)
   inputs(render()).find(v=>v.type==='search').onChange({target:{value:''}})
   assert.match(JSON.stringify(render()),/本组恢复跟随宿主/)
+  const button=(x,label)=>x?.type==='button'&&x.children[0]===label?x.p:x?.children?.map(y=>button(y,label)).find(Boolean)
+  data.catalog=[]
+  await button(render(),'重新检测').onClick()
+  assert.match(JSON.stringify(render()),/目录恢复后也不自动启用/)
+  assert.equal(button(render(),'恢复默认全选').disabled,true)
+  assert.equal(button(render(),'全部取消').disabled,false)
+  await button(render(),'全部取消').onClick();assert.equal(request.row.mode,'none')
 })
 
 test('外接直发长回复：翻页失败保留首段，重试仅查询原任务，不重新外发',async()=>{
