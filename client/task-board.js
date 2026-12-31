@@ -47,6 +47,17 @@ export function boardSummary(crew,sid){
   return {count,blocks}
 }
 export function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+export function roleHistory(crew,sid){
+  const byRole=new Map()
+  for(const t of scopedRows(crew,sid).values()){
+    if(!t.ownerId||!['已验收','已交付'].includes(t.state))continue
+    const key=JSON.stringify([t.employeeId||t.ownerId,t.kind||'未分类'])
+    if(!byRole.has(key))byRole.set(key,{owner:t.owner||t.employeeId||'成员',kind:t.kind||'未分类',total:0,first:0,skills:new Map()})
+    const row=byRole.get(key);row.total++;if(t.rework===0)row.first++
+    for(const id of new Set(t.used||[]))if(t.loaded?.includes(id))row.skills.set(id,(row.skills.get(id)||0)+1)
+  }
+  return [...byRole.values()].map(r=>[r.owner,r.kind,r.first+'/'+r.total,[...r.skills].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,n])=>k+' ×'+n).join('、')||'—'])
+}
 // Estimate time to submission, not review or delivery. Never pool across rooms or routes.
 export function submissionEta(t,rows,now=Date.now()){
   const eligible=x=>x.began>0&&Number.isFinite(x.began)&&x.began<=now&&!x.rework&&!x.attempts&&!x.dependsOn?.length&&!stuck(x)
@@ -127,6 +138,10 @@ export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
         onBlock&&t.blockEvent?.id&&stuck(t)&&h('button',{type:'button',onClick:()=>onBlock(t.blockEvent)},'查看卡点原消息'),
         h('details',null,h('summary',null,'原始记录 · '+t.id),h('div',{style:{whiteSpace:'pre-wrap'}},t.title),
           t.tokens>0&&h('small',null,'可归属用量：'+t.tokens.toLocaleString()+' Token'),
+          t.lastReturn&&h('div',null,'最近退回或重开：'+(t.lastReturn.text||'未附说明')),
+          t.loaded?.length>0&&h('div',null,'已加载：'+t.loaded.join('、')),
+          t.loadFailed?.length>0&&h('div',null,'加载失败：'+t.loadFailed.join('、')),
+          t.used?.length>0&&h('div',null,'提交时声明采用：'+t.used.join('、')),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))
     }
 }

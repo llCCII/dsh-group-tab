@@ -46,6 +46,17 @@ test('同人多票用量只计群总数，不猜归属；待解锁不分摊',asy
   assert.equal(s.tasks.filter(v=>v.tokens).length,1)
 })
 
+test('实际快照保留估时依据、已加载与采用记录，返工保留原因而清除旧凭据',async t=>{
+  const {view,start,accept,ok,receipt}=fixture(t)
+  const id=await start('A'),row=()=>view().tasks.find(x=>x.id===id)
+  receipt('A','skill',{name:'example'},'<skill_content name="example">demo</skill_content>')
+  assert.deepEqual(row().loaded,['example']);assert.deepEqual(row().used,[])
+  await accept('A',id,{usedSkillIds:['example']})
+  assert.ok(row().kind);assert.equal(row().route,'A/test');assert.ok(Number.isFinite(row().submittedAt)&&row().submittedAt>=row().began)
+  assert.deepEqual(row().used,['example'])
+  await ok('R','rework',id,{text:'重新核对样本'})
+  assert.equal(row().lastReturn.text,'重新核对样本');assert.deepEqual(row().used,[]);assert.equal(row().submittedAt,undefined)
+})
 const evidenceDetails={artifact:'图表',check:'逐页核对',result:'文字未溢出'}
 test('解锁只排除本票旧回执，不影响同一执行者其他任务',async t=>{
   const {start,proof,accept,ok,act}=fixture(t)

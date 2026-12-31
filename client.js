@@ -5869,6 +5869,17 @@ function boardSummary(crew,sid){
   return {count,blocks}
 }
 function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+function roleHistory(crew,sid){
+  const byRole=new Map()
+  for(const t of scopedRows(crew,sid).values()){
+    if(!t.ownerId||!['已验收','已交付'].includes(t.state))continue
+    const key=JSON.stringify([t.employeeId||t.ownerId,t.kind||'未分类'])
+    if(!byRole.has(key))byRole.set(key,{owner:t.owner||t.employeeId||'成员',kind:t.kind||'未分类',total:0,first:0,skills:new Map()})
+    const row=byRole.get(key);row.total++;if(t.rework===0)row.first++
+    for(const id of new Set(t.used||[]))if(t.loaded?.includes(id))row.skills.set(id,(row.skills.get(id)||0)+1)
+  }
+  return [...byRole.values()].map(r=>[r.owner,r.kind,r.first+'/'+r.total,[...r.skills].sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,n])=>k+' ×'+n).join('、')||'—'])
+}
 // Estimate time to submission, not review or delivery. Never pool across rooms or routes.
 function submissionEta(t,rows,now=Date.now()){
   const eligible=x=>x.began>0&&Number.isFinite(x.began)&&x.began<=now&&!x.rework&&!x.attempts&&!x.dependsOn?.length&&!stuck(x)
@@ -5949,11 +5960,15 @@ function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
         onBlock&&t.blockEvent?.id&&stuck(t)&&h('button',{type:'button',onClick:()=>onBlock(t.blockEvent)},'查看卡点原消息'),
         h('details',null,h('summary',null,'原始记录 · '+t.id),h('div',{style:{whiteSpace:'pre-wrap'}},t.title),
           t.tokens>0&&h('small',null,'可归属用量：'+t.tokens.toLocaleString()+' Token'),
+          t.lastReturn&&h('div',null,'最近退回或重开：'+(t.lastReturn.text||'未附说明')),
+          t.loaded?.length>0&&h('div',null,'已加载：'+t.loaded.join('、')),
+          t.loadFailed?.length>0&&h('div',null,'加载失败：'+t.loadFailed.join('、')),
+          t.used?.length>0&&h('div',null,'提交时声明采用：'+t.used.join('、')),
           result&&h('div',null,'提交原文：',result),t.checkpoint&&h('div',null,'检查点：',t.checkpoint),t.review&&h('div',null,'整票意见：',t.review),t.evidence&&h('div',null,'核验依据：',t.evidence)))
     }
 }
 
-return Object.freeze({boardRows,boardSummary,pendingCount,submissionEta,TaskBoard})})(),
+return Object.freeze({boardRows,boardSummary,pendingCount,roleHistory,submissionEta,TaskBoard})})(),
 dsCore:(()=>{const module={exports:{}};
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -15932,6 +15947,9 @@ function MathFlow({sid,sidebar}) {
           h('p',null,'全局 · 同源限制、并发深度、费用与重试由宿主控制。选中候选不会授予权限。'),p.warning?h('p',{role:'status'},p.warning):null),
         h('details',{style:tile},h('summary',null,'本类任务复盘 · '+(p.kind||'通用')),
           h('p',null,'本群累计 Token：'+(snap.c.stats?.tokens>0?snap.c.stats.tokens.toLocaleString():'未记录')+' · 返工 '+(snap.c.stats?.rework??'—')+' 次。按宿主事件统计，不含外接账单，不折算金额。'),
+          h('details',null,h('summary',null,'本群岗位记录 · 已验收工单'),
+            h('p',null,'首过指未返工即验收。仅计已加载且提交时声明采用的技能，不代表技能本身带来改善。'),
+            rowsTable(['成员','类型','首过/验收','常用技能'],wgr3?.taskBoard?.roleHistory?.(snap.c,sid)||[])),
           ...(snap.c.lessons||[]).map((x,i)=>h('p',{key:i},String(x))),
           (snap.c.profile||[]).length?rowsTable(['路线','样本','加权表现','耗时'],snap.c.profile.map(x=>[x.route,x.n,x.rate==null?'—':Number(x.rate).toFixed(1)+'%',x.ms==null?'—':Math.round(x.ms/1000)+' 秒'])):h('p',null,'暂无历史样本，不作排名。')),
         h('details',{style:tile},h('summary',null,'团队预设 · '+(p.roster?.length||0)+' 个岗位'),...(p.roster||[]).map(r=>h('p',{key:r.key},r.name,' · ',r.base,h('small',null,r.skills?.length?' · '+r.skills.join('、'): ' · 按需选技能')))),
