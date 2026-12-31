@@ -37,6 +37,17 @@ function fixture(t){
   return {view,act,ok,start,receipt,proof,accept,host,agents,emit}
 }
 
+test('用量优先宿主总数，区分缓存零值和缺报，异常来源不计入工单',async t=>{
+  const {view,start,emit}=fixture(t)
+  await start('A')
+  const send=(usage,provider='A',interrupted=false)=>emit('A','assistant/message',{usage,interrupted,message:{source:{kind:'model',provider,model:'test'},content:[]}})
+  send({totalTokens:100,inputTokens:90,outputTokens:10,cacheReadTokens:80,cacheWriteTokens:0})
+  send({inputTokens:3,outputTokens:2,cacheWriteTokens:4,cacheReadTokens:-5})
+  send({totalTokens:11},'B');send({totalTokens:7},'A',true);send({totalTokens:'10'})
+  const {stats,tasks}=view()
+  assert.equal(stats.tokens,127);assert.equal(tasks[0].tokens,109)
+  assert.deepEqual(stats.usage,{events:4,estimated:1,inputTokens:{sum:93,count:2},outputTokens:{sum:12,count:2},cacheReadTokens:{sum:80,count:1},cacheWriteTokens:{sum:4,count:2}})
+})
 test('同人多票用量只计群总数，不猜归属；待解锁不分摊',async t=>{
   const {start,view,emit}=fixture(t)
   const usage=()=>emit('A','assistant/message',{usage:{totalTokens:37},message:{source:{kind:'model',provider:'A',model:'test'},content:[]}})

@@ -1179,6 +1179,12 @@ function pcDeep(color) {
           h('p',null,'全局 · 同源限制、并发深度、费用与重试由宿主控制。选中候选不会授予权限。'),p.warning?h('p',{role:'status'},p.warning):null),
         h('details',{style:tile},h('summary',null,'本类任务复盘 · '+(p.kind||'通用')),
           h('p',null,'本群累计 Token：'+(snap.c.stats?.tokens>0?snap.c.stats.tokens.toLocaleString():'未记录')+' · 返工 '+(snap.c.stats?.rework??'—')+' 次。按宿主事件统计，不含外接账单，不折算金额。'),
+          snap.c.stats?.usage&&h('details',null,h('summary',null,'用量明细 · 计费方式未知'),
+            rowsTable(['宿主字段','Token','上报次数'],[['inputTokens','输入'],['outputTokens','输出'],['cacheReadTokens','缓存读取'],['cacheWriteTokens','缓存写入']].map(([k,title])=>{
+              const field=snap.c.stats.usage[k]
+              return [title,field?field.sum.toLocaleString():'未上报',(field?.count||0)+'/'+snap.c.stats.usage.events]
+            })),
+            h('p',null,'明细仅覆盖开始记录后的有效用量事件。优先采用宿主总量，'+snap.c.stats.usage.estimated+' 次缺总量按分项估算。缓存可能已含在输入中，不宜重复相加。无账单时不推断免费、订阅或按量费用。')),
           h('details',null,h('summary',null,'本群岗位记录 · 已验收工单'),
             h('p',null,'首过指未返工即验收。仅计已加载且提交时声明采用的技能，不代表技能本身带来改善。'),
             rowsTable(['成员','类型','首过/验收','常用技能'],wgr3?.taskBoard?.roleHistory?.(snap.c,sid)||[])),
