@@ -45,6 +45,12 @@ for(const external of [false,true])test('isolated profile: '+(external?'existing
   const reset=await (await settings('models',{mode:'inherit',name:'fixture',rev:saved.rev})).json()
   assert.deepEqual(reset.apps,{});assert.equal((await decision(second)).kind,'allow')
   assert.equal((await decision(first)).kind,'deny')
+  if(!external){
+    routes=[...Array.from({length:10},(_,i)=>({provider:'workbuddy-main',model:'m'+i})),{provider:'workbuddy-hub',model:'other'},{provider:'workbuddy-inter',model:'alt'},second]
+    const choices=await ready()
+    assert.equal(choices.length,8)
+    assert.deepEqual(choices.slice(0,4),['workbuddy-main/m0','workbuddy-inter/alt','fixture/two','workbuddy-main/m1'].map(id=>'宿主允许，未探测 '+id))
+  }
   routes=[]
   const none=await (await settings('models',{mode:'none',rev:reset.rev})).json()
   assert.equal(none.none,true)
