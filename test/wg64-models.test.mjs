@@ -26,10 +26,12 @@ test('内部全选、限定组、清空与恢复；按实时目录拦截工作�
   assert.equal(guard({...a,description}),undefined);assert.equal(guard({...b,description:'普通任务'}),undefined)
   rows=[b,c];assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[c])
   save('none');assert.deepEqual(selected(),[]);save('group',[b]);assert.deepEqual(selected(),[b])
+  save('inherit');assert.deepEqual(selected(),[]);assert.equal(links().none,true)
   save('all');assert.deepEqual(selected(),rows);assert.equal(links().rows[0].enabled,false)
   const file=join(dir,'workgroup-ai.json')
   writeFileSync(file,JSON.stringify({rev:'old',rows:[],apps:{sample:a,other:false}}));rows=[a,b,c]
-  assert.deepEqual(selected(),[a]);writeFileSync(file,'{');assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[])
+  assert.deepEqual(selected(),[a]);save('inherit');assert.deepEqual(selected(),[a,b]);assert.equal(links().apps.other,false)
+  writeFileSync(file,'{');assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[])
 })
 
 test('成员页保留本群原生路由、丢弃额外字段，拒绝跨群输入',()=>{
@@ -74,6 +76,9 @@ test('实际设置组件：默认全选、外接隔离、勾选后携带修订�
   assert.match(JSON.stringify(render()),/固定选择/)
   assert.equal(inputs(render()).find(p=>p.type==='checkbox').checked,true)
   await findButton(render()).p.onClick();assert.equal(request.row.rev,'r2');assert.equal(request.row.routes.length,0)
+  assert.doesNotMatch(JSON.stringify(render()),/本组恢复/)
+  inputs(render()).find(v=>v.type==='search').onChange({target:{value:''}})
+  assert.match(JSON.stringify(render()),/本组恢复跟随宿主/)
 })
 
 test('外接直发长回复：翻页失败保留首段，重试仅查询原任务，不重新外发',async()=>{

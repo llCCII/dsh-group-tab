@@ -15267,6 +15267,7 @@ function MathFlow({sid,sidebar}) {
         h('summary',null,name+' · '+selected.length+'/'+routes.length+(saved===undefined?' · 跟随宿主':saved===false?' · 已停用':' · 固定选择')),
         btn(filtered?'选中匹配项':'本组全选',()=>set(routes.filter(r=>shown.has(r)||picked.has(r))),false,pending||visible.every(r=>picked.has(r))),
         btn(filtered?'取消匹配项':'本组清空',()=>set(selected.filter(r=>!shown.has(r))),false,pending||!visible.some(r=>picked.has(r))),
+        !query.trim()&&Object.hasOwn(data.apps,name)&&btn(data.none?'本组恢复默认停用':'本组恢复跟随宿主（含新增模型）',()=>act('models',{mode:'inherit',name}),false,pending),
         ...visible.map(r=>h('label',{key:JSON.stringify([r.provider,r.model]),style:{display:'block',padding:'5px 0'}},
           h('input',{type:'checkbox',disabled:pending,checked:selected.includes(r),onChange:e=>set(e.target.checked?[...selected,r]:selected.filter(x=>x!==r))}),r.model+' · '+r.provider)))
     }).filter(Boolean)

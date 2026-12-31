@@ -84,6 +84,9 @@ test('time context follows real handshake; later input blocks dispatch',()=>{
 
 for(const transfer of [false,true])test(transfer?'cold handoff preserves employee and avoids duplicate delivery':'mock host: selected PPT role resolves to verified child, private load candidates, one transport and real ticket association',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'dsh-staff-longterm-'))
+ const profile=process.env.DSH_PROFILE_DIR
+ process.env.DSH_PROFILE_DIR=dir
+ t.after(()=>{if(profile===undefined)delete process.env.DSH_PROFILE_DIR;else process.env.DSH_PROFILE_DIR=profile})
  const old=process.env.DSH_WORKGROUP_STORE
  process.env.DSH_WORKGROUP_STORE=dir
  t.after(()=>{if(old===undefined)delete process.env.DSH_WORKGROUP_STORE;else process.env.DSH_WORKGROUP_STORE=old;rmSync(dir,{recursive:true,force:true})})
@@ -239,6 +242,10 @@ for(const transfer of [false,true])test(transfer?'cold handoff preserves employe
       }
       sent.push(body.text);return 'received'
     }
+    assert.equal((await invoke(send)).note,'EAPP_ROUTE')
+    assert.equal(wakeEvents.length,0);assert.equal(sent.length,3)
+    const limited=ctx.get
+    ctx.get=n=>n==='subagentModelSelection'?{allowedRoutes:()=>[worker.model.current(),stale.model.current()]}:limited(n)
     const ret=await invoke(send);assert.ok(ret.ok,JSON.stringify(ret))
     assert.equal((await invoke(send)).replayed,true)
     assert.equal(sent.length,4);assert.match(sent[3],/转交/)

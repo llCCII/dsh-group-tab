@@ -919,6 +919,7 @@ export function apply(ctx,config={}){
           if(apps&&a.op==='models'&&a.row.rev!==preferences().rev){
             res.writeHead(409,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end('{"ok":false,"issue":"模型选择已变化，请重新检测后再保存"}');return
           }
+          if(apps&&a.op==='models'&&a.row.mode==='inherit'&&!apps.some(g=>g.name===a.row.name&&g.routes.length))throw Error()
           if(apps&&a.op==='models'&&a.row.mode==='group'){
             const group=apps.find(x=>x.name===a.row.name)
             if(!group||!Array.isArray(a.row.routes)||a.row.routes.length>group.routes.length)throw Error()
