@@ -5869,6 +5869,23 @@ function boardSummary(crew,sid){
   return {count,blocks}
 }
 function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+function experienceHistory(crew,sid){
+  const groups=new Map()
+  function count(refs,outcome){
+    for(const ref of Array.isArray(refs)?refs:[]){
+      if(!ref?.reason||!ref.id||!['profile','scope'].includes(ref.source))continue
+      const key=JSON.stringify([ref.source,ref.id])
+      if(!groups.has(key))groups.set(key,{label:(ref.source==='profile'?'通用 · ':'本范围 · ')+ref.id,accepted:0,returned:0,pending:0})
+      groups.get(key)[outcome]++
+    }
+  }
+  for(const t of scopedRows(crew,sid).values()){
+    if(!t.ownerId)continue
+    if(t.lastReturn?.ownerId===t.ownerId)count(t.lastReturn.declared,'returned')
+    count(t.experienceRefs,['已验收','已交付'].includes(t.state)?'accepted':'pending')
+  }
+  return [...groups.values()].map(g=>[g.label,g.accepted,g.returned,g.pending])
+}
 function repeatedReturns(crew,sid){
   const groups=new Map()
   for(const t of scopedRows(crew,sid).values()){
@@ -5984,7 +6001,7 @@ function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
     }
 }
 
-return Object.freeze({boardRows,boardSummary,pendingCount,repeatedReturns,roleHistory,submissionEta,TaskBoard})})(),
+return Object.freeze({boardRows,boardSummary,pendingCount,experienceHistory,repeatedReturns,roleHistory,submissionEta,TaskBoard})})(),
 dsCore:(()=>{const module={exports:{}};
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -15985,6 +16002,9 @@ function MathFlow({sid,sidebar}) {
           h('details',null,h('summary',null,'本群岗位记录 · 已验收工单'),
             h('p',null,'首过指未返工即验收。仅计已加载且提交时声明采用的技能，不代表技能本身带来改善。'),
             rowsTable(['成员','类型','首过/验收','常用技能'],wgr3?.taskBoard?.roleHistory?.(snap.c,sid)||[])),
+          h('details',null,h('summary',null,'本群经验采用后的工单结果'),
+            h('p',null,'只计负责人声明采用的轮次。每票保留本轮和同一负责人最近一次退回；退回包含依赖变更和重开，不能据此判断经验有效或无效。'),
+            rowsTable(['经验编号','已验收','退回或重开','待定'],wgr3?.taskBoard?.experienceHistory?.(snap.c,sid)||[])),
           h('details',null,h('summary',null,'本群重复返工原因'),
             h('p',null,'同岗位同类工单中，至少两单最近一次退回理由相同才列出。仅统计当前负责人收到的退回，最多展示五组、每组五个票号。请对照验收证据再决定是否更新方法。'),
             rowsTable(['成员与类型','退回理由','关联工单','已验收/涉及'],wgr3?.taskBoard?.repeatedReturns?.(snap.c,sid)||[])),

@@ -54,6 +54,7 @@ test('只展示当前工单备选经验的编号和来源，不带原文、不�
   assert.equal(view().tasks[0].experienceRefs[0].reason,choice.reason)
   await ok('R','rework',crewTaskId,{text:'补测'})
   assert.deepEqual(view().tasks[0].experienceRefs,[])
+  assert.deepEqual(view().tasks[0].lastReturn.declared,[{...choice,source:'profile'}])
 })
 
 test('用量优先宿主总数，区分缓存零值和缺报，异常来源不计入工单',async t=>{

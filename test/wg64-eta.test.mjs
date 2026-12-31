@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {submissionEta,boardRows,roleHistory,repeatedReturns} from '../client/task-board.js'
+import {submissionEta,boardRows,roleHistory,repeatedReturns,experienceHistory} from '../client/task-board.js'
+
+test('采用后结果按来源区分，排除未声明、跨群、盲审和接手前退回',()=>{
+  const ref={id:'m',source:'profile',reason:'任务匹配'}
+  const t={id:'T1',ownerId:'a',state:'已交付',experienceRefs:[ref,{id:'other',source:'scope'}],lastReturn:{ownerId:'a',declared:[ref]}}
+  const tasks=[t,t,{...t,id:'T2',root:'elsewhere'},{...t,id:'T3',ownerId:'b',state:'待验收',experienceRefs:[{...ref,source:'scope'}]}]
+  assert.deepEqual(experienceHistory({tasks},'room'),[['通用 · m',1,1,0],['本范围 · m',0,0,1]])
+  assert.deepEqual(experienceHistory({tasks,blind:true},'room'),[])
+})
 
 test('重复退回按本群同岗位独立工单统计，排除接手前记录和盲审',()=>{
   const t={id:'T1',kind:'开发',owner:'工程师',employeeId:'role',ownerId:'a',state:'已交付',lastReturn:{ownerId:'a',action:'reject',text:'缺少 回归'}}

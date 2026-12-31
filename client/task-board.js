@@ -47,6 +47,23 @@ export function boardSummary(crew,sid){
   return {count,blocks}
 }
 export function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+export function experienceHistory(crew,sid){
+  const groups=new Map()
+  function count(refs,outcome){
+    for(const ref of Array.isArray(refs)?refs:[]){
+      if(!ref?.reason||!ref.id||!['profile','scope'].includes(ref.source))continue
+      const key=JSON.stringify([ref.source,ref.id])
+      if(!groups.has(key))groups.set(key,{label:(ref.source==='profile'?'通用 · ':'本范围 · ')+ref.id,accepted:0,returned:0,pending:0})
+      groups.get(key)[outcome]++
+    }
+  }
+  for(const t of scopedRows(crew,sid).values()){
+    if(!t.ownerId)continue
+    if(t.lastReturn?.ownerId===t.ownerId)count(t.lastReturn.declared,'returned')
+    count(t.experienceRefs,['已验收','已交付'].includes(t.state)?'accepted':'pending')
+  }
+  return [...groups.values()].map(g=>[g.label,g.accepted,g.returned,g.pending])
+}
 export function repeatedReturns(crew,sid){
   const groups=new Map()
   for(const t of scopedRows(crew,sid).values()){
