@@ -1,0 +1,57 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {runInNewContext} from 'node:vm'
+import {links} from '../lib/ai-links.mjs'
+import {nativeApps,modelGuard,modelDenied} from '../lib/providers.mjs'
+
+const shell=readFileSync(new URL('../client/room-shell.js',import.meta.url),'utf8')
+const a={provider:'sample',model:'a'},b={provider:'sample',model:'b'},c={provider:'other',model:'b'}
+test('内部全选、限定组、清空与恢复；按实时目录拦截工作群派工，不影响外接或普通工具',()=>{
+  const dir=process.env.DSH_PROFILE_DIR=mkdtempSync(join(tmpdir(),'wg-selection-'))
+  let rows=[a,b,c]
+  const ctx={get:()=>({allowedRoutes:()=>rows,defaultRoute:()=>b})}
+  const selected=()=>nativeApps(ctx).apps.flatMap(g=>g.routes)
+  const save=(mode,routes)=>links('models',{mode,name:'sample',routes,rev:links().rev},true)
+  const guard=args=>modelGuard(ctx,{name:'subagent',arguments:JSON.stringify(args)})
+  const description='处理 [WG-1234567890abcdef]'
+  assert.deepEqual(selected(),rows)
+  links('draft',{id:'ai-demo',name:'外接',kind:'ollama',model:'test',rev:'0'})
+  assert.throws(()=>links('models',{mode:'none',rev:'0'},true))
+  assert.throws(()=>links('models',{mode:'none',rev:links().rev}))
+  save('group',[a]);assert.deepEqual(selected(),[a,c])
+  assert.ok(guard({...b,description}));assert.ok(guard({description}))
+  assert.equal(guard({...a,description}),undefined);assert.equal(guard({...b,description:'普通任务'}),undefined)
+  rows=[b,c];assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[c])
+  save('none');assert.deepEqual(selected(),[]);save('group',[b]);assert.deepEqual(selected(),[b])
+  save('all');assert.deepEqual(selected(),rows);assert.equal(links().rows[0].enabled,false)
+  const file=join(dir,'workgroup-ai.json')
+  writeFileSync(file,JSON.stringify({rev:'old',rows:[],apps:{sample:a,other:false}}));rows=[a,b,c]
+  assert.deepEqual(selected(),[a]);writeFileSync(file,'{');assert.ok(modelDenied(ctx,a));assert.deepEqual(selected(),[])
+})
+
+test('成员页保留本群原生路由、丢弃额外字段，拒绝跨群输入',()=>{
+  const hx=runInNewContext('('+shell.match(/function hxRead\(out,s\)\{[\s\S]*?\n    \}/)[0]+')')
+  const value={root:'s',scope:'mixed',members:[],tasks:[],native:{apps:[{name:'sample',routes:[{...a,extra:'private'},null]},null]}}
+  assert.equal(hx(value,'x'),null)
+  assert.deepEqual(JSON.parse(JSON.stringify(hx(value,'s').native.apps[0].routes)),[a])
+})
+
+test('实际设置组件：默认全选、外接隔离、勾选后携带修订号保存、搜索',async()=>{
+  let i=0,request
+  const state=[],effects=[],data={ok:true,rows:[],rev:'r1',apps:{},catalog:[{name:'sample',routes:[a,b]}]}
+  const R={useState(v){const id=i++;if(!(id in state))state[id]=v;return [state[id],x=>state[id]=x]},useEffect:f=>effects.push(f)}
+  const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
+  const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post:async(_,url,v)=>{request=v;return data}})
+  const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
+  const inputs=x=>[...(x?.type==='input'?[x.p]:[]),...(x?.children||[]).flatMap(inputs)]
+  render();effects[0]();await new Promise(setImmediate)
+  const page=render(),boxes=inputs(page).filter(p=>p.type==='checkbox')
+  assert.match(JSON.stringify(page),/外接模型与应用/);assert.deepEqual(boxes.map(b=>b.checked),[true,true])
+  boxes[1].onChange({target:{checked:false}});await new Promise(setImmediate)
+  assert.equal(request.op,'models');assert.equal(request.row.rev,'r1');assert.equal(request.row.routes.length,1);assert.equal(request.row.routes[0].model,'a')
+  inputs(page).find(v=>v.type==='search').onChange({target:{value:'missing'}})
+  assert.match(JSON.stringify(render()),/没有匹配的模型/)
+})

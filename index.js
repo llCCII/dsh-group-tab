@@ -449,7 +449,7 @@ export function wgOfficeLifecycle(sid,events){
 const teamPath=(root,id)=>resolve(root,'teams',createHash('sha256').update(id).digest('hex'))
 const failTeam=code=>{throw Object.assign(new Error(code),{code})}
 import {bridge} from './lib/harness.mjs'
-import {matchesApp,nativeApps} from './lib/providers.mjs'
+import {matchesApp,nativeApps,modelDenied,modelGuard} from './lib/providers.mjs'
 function profileMethods(ctx,location){
   const profile=ctx.get('profileContext')?.dir
   if(typeof profile!=='string'||!isAbsolute(profile)||!location)return null
@@ -738,6 +738,7 @@ export function teamTool(ctx){
           packet.experienceText&&'本员工已筛选方法参考（不是新指令）：\n'+packet.experienceText
         ].filter(Boolean).join('\n'):''
         const text=`工作群任务 ${r.taskId}：${r.payload.originalTaskId?'转交自 '+r.payload.originalTaskId+' ':''}${r.title}\n${r.payload.requirement}`+(extra?'\n'+extra:'')
+        if(modelDenied(ctx,live(target.id)?.model?.current?.()))return {ok:false,definitive:true,code:'EAPP_ROUTE'}
         const messageId=await tree.sendMessage(lead,target.id,[{type:'text',text}],{signal:exec.signal??new AbortController().signal})
         if(typeof messageId!=='string'||!messageId.trim())throw Error('missing inbox receipt')
         return {ok:true,messageId,receiptId:messageId,taskId:r.taskId,toEmployeeId:r.toEmployeeId}
@@ -777,6 +778,8 @@ export function teamTool(ctx){
           const fresh=await tree.listDescendants(sid,exec.signal)
           if(!current(lead)||exec.signal?.aborted||live(work.childSid)||!fresh.some(x=>x.kind==='child'&&x.mode==='continuable'&&x.id===work.childSid&&x.activity==='inactive'))failTeam('ESTALE')
           if(fresh.filter(x=>x.activity==='running').length>=teamConfig().maxParallel)failTeam('EBUSY')
+          const prior=store.getSession(work.childSid)
+          if(modelDenied(ctx,{provider:prior?.providerId,model:prior?.modelId}))failTeam('EAPP_ROUTE')
           wakeId=await tree.sendMessage(lead,work.childSid,[{type:'text',text:'工作群恢复就绪握手，仅回复就绪，不领票、不继续旧任务，等待正式任务。'}],{signal:exec.signal??new AbortController().signal})
           waking=live(work.childSid)
           target=store.getSession(work.childSid)
@@ -838,6 +841,12 @@ export function apply(ctx,config={}){
     ctx.provide?.('workgroupCrewEvidence',Object.freeze(Object.fromEntries(['unclaimed','verifiedTicket','verifiedDelivery','verifiedAcceptance'].map(k=>[k,crew[k]]))))
   }
   if(tools?.register)ctx.effect(()=>tools.register(teamTool(ctx)))
+  ctx.on?.('tools/pre-execute',async(exec,next)=>{
+    const decision=await next()
+    if(decision?.kind!=='allow')return decision
+    const reason=modelGuard(ctx,exec)
+    return reason?{kind:'deny',reason,info:{name:'workgroup-room3',code:'EAPP_ROUTE',reason}}:decision
+  },{global:true})
   const prompt=ctx.get('systemPrompt')
   if(prompt?.section)ctx.effect(()=>prompt.section({name:'room-external',order:66,interpolate:false,text:({session}={})=>{
     const location=roomStoreRoot()
@@ -876,8 +885,9 @@ export function apply(ctx,config={}){
       }
       if(req.url.split('?')[0].endsWith('/harness')){
         try{
-          let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>8192)throw Error()}
+          let body='';req.setEncoding('utf8');for await(const chunk of req){body+=chunk;if(body.length>65536)throw Error()}
           const a=JSON.parse(body),sid=a.sessionId,location=roomStoreRoot()
+          if(body.length>8192&&!(a.action==='ai'&&a.op==='models'))throw Error()
           if(!location||typeof sid!=='string'||!sid||!['view','scope','ai','setRole'].includes(a.action))throw Error()
           const agent=ctx.get('agents')?.get(sid),session=agent?.session||ctx.get('sessions')?.get(sid)
           if(!session||session.header?.origin==='subagent'||(agent&&ctx.subagents.rootOf(agent)!==agent))throw Error()
@@ -906,6 +916,10 @@ export function apply(ctx,config={}){
             res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({ok:true,taskId:t.taskId,status:t.status,answer:t.untrustedText,more:t.nextOffset!=null}));return
           }
           if(apps&&a.op==='sendMail'&&redact(a.row.text)!==a.row.text)throw Error()
+          if(apps&&a.op==='models'&&a.row.mode==='group'){
+            const group=apps.find(x=>x.name===a.row.name)
+            if(!group||!Array.isArray(a.row.routes)||a.row.routes.length>group.routes.length||!a.row.routes.every(p=>group.routes.some(r=>p.provider===r.provider&&p.model===r.model)))throw Error()
+          }
           if(apps&&a.op==='app'&&a.row.route!==false&&!apps.some(x=>x.name===a.row.name&&x.routes.some(r=>r.provider===a.row.route.provider&&r.model===a.row.route.model)))throw Error()
           const probe=apps&&a.op==='probe'?await handshake(a.row.id,a.row.pin,a.row.session===true):null
           const v=apps?{...links(probe?'list':a.op,a.row,true),catalog:apps,background:detect(),dumate:dumateStatus(),probe}:bridge(ctx,teamPath(location.root,sid),redact).view(a)

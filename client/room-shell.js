@@ -434,31 +434,39 @@ function pcDeep(color) {
         setData(v)
         if(v.probe){note(row.name+' · '+v.probe+' · 未验证实际回复或额度');return}
         if(v.mail){updateMail(old=>({...old,[row.id]:v.mail}));note(op==='sendMail'?'已写入，等待外部读取':v.mail.answer?'收到文件回复，来源未验证':'暂未收到回复');return}
-        if(op!=='list'){edit(empty);note(op==='save'?'已保存，确认后再启用。':'已更新');refresh()}
-      }catch{note(op==='probe'?'握手失败，请核对 CLI 版本、登录及启动路径。':'请检查主会话、连接标识及宿主变量，刷新列表后重试。')}
+        if(op!=='list'){if(op!=='models')edit(empty);note(op==='save'?'已保存，确认后再启用。':op==='models'?'已保存，下一次派工生效。':'已更新');refresh()}
+      }catch{note(op==='models'?'未确认保存，请重新检测并核对选择。':op==='probe'?'握手失败，请核对 CLI 版本、登录及启动路径。':'请检查主会话、连接标识及宿主变量，刷新列表后重试。')}
       finally{wait(false)}
     }
     const box=(key,label)=>h('label',{style:{display:'block',marginTop:7}},label,h('input',{style:{...field,width:'100%',boxSizing:'border-box'},value:draft[key],disabled:pending,onChange:e=>edit({...draft,[key]:e.target.value})}))
     const prefix='WORKGROUP_AI_'+draft.id.slice(3).toUpperCase()+'_'
     R.useEffect(()=>{void act('list')},[sid])
     const existing=data?.rows.some(x=>x.id===draft.id)
-    const [choices,pick]=R.useState({}),[advanced,expand]=R.useState(false)
-    const cards=['WorkBuddy','TRAE CN','TRAE','MiniMax','GPT Dot'].map((name,i)=>{
-      const routes=data?.catalog?.find(x=>x.name===name)?.routes||[],saved=data?.apps?.[name]
-      const key=r=>JSON.stringify([r.provider,r.model]),current=routes.find(r=>saved&&key(saved)===key(r))
-      const selected=routes.find(r=>key(r)===choices[name])||current||routes[0]
-      if(!selected)return null
-      return h('article',{key:name,style:{background:'#1b2435',padding:12,borderRadius:12,minWidth:0}},
-        h('strong',null,['WorkBuddy','TRAE 国内版','TRAE 国际版','MiniMax','GPT Dot'][i]),
-        h('div',{style:{margin:'6px 0',color:current?'#72e8c8':'#bac6da'}},!data?'等待读取':saved===false?'已停用':current?'已启用 · '+current.model:routes.length?'已发现 '+routes.length+' 个模型 · 自动选择':'未发现可用模型'),
-        h('select',{'aria-label':name+' 模型',style:{...field,width:'100%',marginBottom:8},value:key(selected),onChange:e=>pick({...choices,[name]:e.target.value})},...routes.map(r=>h('option',{key:key(r),value:key(r)},r.model+' · '+r.provider))),
-        selected&&btn(current?'保存选择':'启用所选模型',()=>act('app',{name,route:selected}),true,pending||selected===current),
-        selected&&saved!==false&&btn('停用',()=>act('app',{name,route:false}),false,pending))
-    })
+    const [query,search]=R.useState(''),[advanced,expand]=R.useState(false)
+    let total=0,chosen=0
+    const cards=(data?.catalog||[]).map(({name,routes})=>{
+      const saved=Object.hasOwn(data.apps,name)?data.apps[name]:data.none?false:undefined
+      const selected=routes.filter(r=>saved===undefined||[saved].flat().some(p=>p?.provider===r.provider&&p.model===r.model))
+      total+=routes.length;chosen+=selected.length
+      const visible=routes.filter(r=>[name,r.provider,r.model].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+      if(!visible.length)return null
+      const set=rows=>act('models',{mode:'group',name,routes:rows})
+      return h('details',{key:name,open:query.trim()?true:undefined,style:{padding:'6px 0',borderBottom:'1px solid var(--edge)'}},
+        h('summary',null,name+' · '+selected.length+'/'+routes.length),
+        btn('本组全选',()=>set(routes),false,pending||selected.length===routes.length),btn('本组清空',()=>set([]),false,pending||!selected.length),
+        ...visible.map(r=>h('label',{key:JSON.stringify([r.provider,r.model]),style:{display:'block',padding:'5px 0'}},
+          h('input',{type:'checkbox',disabled:pending,checked:selected.includes(r),onChange:e=>set(e.target.checked?[...selected,r]:selected.filter(x=>x!==r))}),r.model+' · '+r.provider)))
+    }).filter(Boolean)
     if(data?.idle)return h('section',null,h('b',null,'AI 接入管理 · 只读'),h('p',null,'主会话激活后可编辑。'),...data.rows.map((r,i)=>h('div',{key:i},r.name+' · '+r.kind+' · '+r.status)),!data.rows.length&&'暂无自定义连接',btn('重新检测',()=>act('list'),false,pending))
     return h('section',{'aria-label':'AI 接入管理',style:{padding:12,marginBottom:12,overflowWrap:'anywhere'}},h('b',null,'AI 接入管理'),
-      h('p',null,'后台员工 · 按任务启动，不操作桌面。先用厂商命令行登录。仅测试可信路径，程序以本机用户权限运行，可访问文件和网络。'),
       btn('重新检测',()=>act('list'),false,pending),h('span',{role:'status'},message),
+      h('h4',null,'DSH 内部模型 · 已选 '+chosen+'/'+total),
+      h('p',null,'默认全选宿主允许的模型。本配置下所有工作群共享，勾选即保存，不改变宿主权限。登录、额度与费用需另核对。'),
+      h('input',{type:'search',style:{...field,width:'100%',boxSizing:'border-box'},placeholder:'搜索供应商或模型','aria-label':'搜索内部模型',value:query,onChange:e=>search(e.target.value)}),
+      btn('恢复默认全选',()=>act('models',{mode:'all'}),false,pending||!total),btn('全部取消',()=>act('models',{mode:'none'}),false,pending||!total),
+      !cards.length&&h('p',null,!data?'等待读取':total?'没有匹配的模型':'未读取到授权路由，请检查 DSH 子代理模型设置。'),...cards,
+      h('h4',null,'外接模型与应用'),
+      h('p',null,'外接授权独立管理。后台员工按任务启动，不操作桌面。先用厂商命令行登录。仅测试可信路径，程序以本机用户权限运行，可访问文件和网络。'),
       h('details',null,h('summary',null,'本群主力与辅助 · 动态调度'),
         h('p',null,'默认 DSH 内部主力，遵循宿主允许的模型。可额外授权一个豆包主力；岗位、职责及技能由主控按单选择。'),
         btn('读取豆包模型与授权',()=>configure(false),false,pending),pool&&h('div',null,
@@ -496,9 +504,7 @@ function pcDeep(color) {
           btn('写入消息',()=>act('sendMail',{id,text:m.text||'请只回答 WG-OK'}),true,pending||!!m.key&&!m.answer),
           m.key&&h('div',null,m.key,btn('检查回复',()=>act('readMail',{id,key:m.key}),false,pending),h('pre',{style:{whiteSpace:'pre-wrap'}},m.answer||'等待回复'))))
       })),
-      h('h4',null,'可选 · 已有宿主模型'),
-      h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:10,margin:'10px 0'}},...cards),
-      h('small',null,'所有工作群共享。检测只读取 DSH 已允许的模型，不验证登录或额度。派工仍需授权，可能计费。'),
+      h('h4',null,'自定义外接连接'),
       ...(data?.rows||[]).map(x=>h('div',{key:x.id,style:{padding:'8px 0',borderBottom:'1px solid var(--edge)'}},
         h('strong',null,x.name+' · '+x.status),h('div',null,[x.id,x.kind,x.model,x.ready?'未探测':'缺宿主配置'].filter(Boolean).join(' / ')),
         !x.pin&&x.kind!=='mail'&&btn('编辑',()=>{expand(true);edit({id:x.id,name:x.name,model:x.model,kind:x.kind})},false,pending),
@@ -835,8 +841,9 @@ function pcDeep(color) {
     function hxRead(out,s){
       if(!out||typeof out!=='object'||!['native','mixed','external','selected'].includes(out.scope)||!Array.isArray(out.members)||!Array.isArray(out.tasks))return null
       if([out.sessionId,out.sid,out.root].some(v=>v!=null&&String(v)!==String(s)))return null
+      const native=Array.isArray(out.native?.apps)?{warning:String(out.native.warning||''),apps:out.native.apps.filter(a=>typeof a?.name==='string'&&Array.isArray(a.routes)).map(a=>({name:a.name,status:String(a.status||''),routes:a.routes.filter(r=>typeof r?.provider==='string'&&typeof r.model==='string').map(({provider,model})=>({provider,model}))}))}:undefined
       const count=n=>Number.isSafeInteger(n)&&n>=0?n:0
-      return {scope:out.scope,offset:count(out.offset),pageSize:count(out.pageSize)||40,closedTotal:count(out.closedTotal),openCount:count(out.openCount),selected:Array.isArray(out.selected)?out.selected.map(String).filter(Boolean):[],members:out.members.filter(m=>m&&typeof m==='object'&&m.id!=null).map(m=>({id:String(m.id),name:String(m.name??m.id),role:String(m.role||'通用执行'),status:String(m.status??''),reason:String(m.reason||''),advice:String(m.advice||''),total:count(m.total),accepted:count(m.accepted),reworked:count(m.reworked),meanMs:count(m.meanMs),firstPass:count(m.firstPass),decided:count(m.decided),capabilities:Array.isArray(m.capabilities)?m.capabilities.map(String):[]})),tasks:out.tasks.filter(t=>t&&typeof t==='object').map((t,i)=>({id:String(t.id??i),member:String(t.member??''),assignment:t.dispatch?[t.dispatch.main?'主力':'辅助',t.dispatch.role,t.dispatch.requestedModel?'请求模型：'+t.dispatch.requestedModel:'',t.dispatch.skillCopies?.length?'已提供技能副本（未确认读取）：'+t.dispatch.skillCopies.join('、'):''].filter(Boolean).join(' · '):'',title:String(t.title??''),status:String(t.status??''),at:Number.isFinite(Number(t.at))?Number(t.at):null,summary:String(t.summary??'')}))}
+      return {native,scope:out.scope,offset:count(out.offset),pageSize:count(out.pageSize)||40,closedTotal:count(out.closedTotal),openCount:count(out.openCount),selected:Array.isArray(out.selected)?out.selected.map(String).filter(Boolean):[],members:out.members.filter(m=>m&&typeof m==='object'&&m.id!=null).map(m=>({id:String(m.id),name:String(m.name??m.id),role:String(m.role||'通用执行'),status:String(m.status??''),reason:String(m.reason||''),advice:String(m.advice||''),total:count(m.total),accepted:count(m.accepted),reworked:count(m.reworked),meanMs:count(m.meanMs),firstPass:count(m.firstPass),decided:count(m.decided),capabilities:Array.isArray(m.capabilities)?m.capabilities.map(String):[]})),tasks:out.tasks.filter(t=>t&&typeof t==='object').map((t,i)=>({id:String(t.id??i),member:String(t.member??''),assignment:t.dispatch?[t.dispatch.main?'主力':'辅助',t.dispatch.role,t.dispatch.requestedModel?'请求模型：'+t.dispatch.requestedModel:'',t.dispatch.skillCopies?.length?'已提供技能副本（未确认读取）：'+t.dispatch.skillCopies.join('、'):''].filter(Boolean).join(' · '):'',title:String(t.title??''),status:String(t.status??''),at:Number.isFinite(Number(t.at))?Number(t.at):null,summary:String(t.summary??'')}))}
     }
     async function hxUpdate(scope,selected,member,role){
       const gate=hxGate.current
@@ -1216,9 +1223,11 @@ function pcDeep(color) {
         members:team.filter(m=>(reachable.has(m.sid)||m.live)&&directory.get(m.sid)?.status!=='disabled').map(m=>({
           sid:m.sid,name:name(m.sid),employeeId:directory.get(m.sid)?.id,parentId:by[m.sid]?.parentId||m.parentId,
           modelName:pro?.blind||current?.blind?'':String(m.model||m.route||current?.members?.find(x=>x.sid===m.sid)?.route||'').split('/').pop(),
-          modelTask:current?.tasks?.find(t=>t.ownerId===m.sid&&t.state==='执行中')?.title||m.focus||'',
+          modelTask:current?.blind||pro?.blind?'':current?.tasks?.find(t=>t.ownerId===m.sid&&t.state==='执行中'&&!t.hidden&&[t.root,t.groupId,t.rootId].every(v=>v==null||v===sid))?.title||m.focus||'',
+          steps:!current?.blind&&!pro?.blind&&m.planSource!=='assignment'&&m.plan?.length?{done:m.steps.done,n:m.steps.n}:null,
+          stageLabel:!current?.blind&&!pro?.blind&&m.planSource!=='assignment'?m.steps.list?.find(x=>x.status==='in_progress')?.labelZh:undefined,
           supervisorSid:boundMembers.get(m.sid)?.supervisorSid,supervisorEmployeeId:boundMembers.get(m.sid)?.supervisorEmployeeId,
-          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
+          state:m.state,reason:m.issue||m.reason,wgFault:m.wgFault,wgCompletedAt:m.wgCompletedAt,wgReviveAt:m.wgReviveAt,live:m.live,workTime:officeReady&&current&&!current.blind&&!pro?.blind?memberTime(m.sid):null,progress:!current?.blind&&!pro?.blind&&m.planSource!=='assignment'&&m.steps.n>0&&m.plan?.length?m.steps.done/m.steps.n:null})),
         files:files.filter(f=>f.wgId&&!wgr3.artifactPanel.isForeignRecord(f,sid)).map(f=>({id:f.wgId,name:f.name,version:f.version,sid:f.sid,at:f.at}))}
       function openTask(id){
         const active=snapRef.current

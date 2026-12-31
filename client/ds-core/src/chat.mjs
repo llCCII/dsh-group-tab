@@ -34,6 +34,20 @@ export function createChat(React, options = {}) {
     const focusId=props?.focusMessageId;
     const highlights=Array.isArray(rawView?.highlights)?rawView.highlights:[];
     const selfId = safe.selfId;
+    // Store only the last visible journal ID, never message text or a guessed visit time.
+    const visitKey=selfId&&'wg1:visit:'+selfId;
+    const visit=React.useRef(null);
+    if(visit.current?.key!==visitKey){
+      visit.current={key:visitKey,id:null};
+      try{if(visitKey)visit.current.id=sessionStorage.getItem(visitKey)}catch{}
+    }
+    const journal=messages.filter(m=>!m.synthetic&&m.kind==='activity').flatMap(m=>m.evidence||[]);
+    const boundary=journal.findIndex(e=>e.id===visit.current.id);
+    const changes=new Set(boundary<0?[]:journal.slice(boundary+1).map(e=>e.id));
+    const lastId=journal.at(-1)?.id;
+    React.useEffect(()=>{
+      try{if(visitKey&&lastId)sessionStorage.setItem(visitKey,lastId)}catch{}
+    },[visitKey,lastId]);
     const note = wiringNote(safe, onAction);
     const [sending, setSending] = React.useState(false);
     const [sendError, setSendError] = React.useState('');
@@ -393,7 +407,7 @@ export function createChat(React, options = {}) {
       return h('div',{key:it.key,className:'dsc-activity'+(flashId===it.id?' dsc-flash':''),
         'data-ref':msg.synthetic?undefined:msg.id,'data-located':focused?'true':undefined,
         ref:node=>{if(node)msgRefs.current.set(it.id,node);else msgRefs.current.delete(it.id);}},
-        h('div',{className:'dsc-activity-meta'},'工作动态 · '+msg.author+(msg.authorRole&&msg.authorRole!==msg.author?' · '+msg.authorRole:'')+(it.at==null?'':' · '+formatTimeSeparator(it.at,safe.now))+(msg.resolved?' · 已解决':'')),
+        h('div',{className:'dsc-activity-meta'},(msg.plan?'阶段简报':'工作动态')+' · '+msg.author+(msg.authorRole&&msg.authorRole!==msg.author?' · '+msg.authorRole:'')+(it.at==null?'':' · '+formatTimeSeparator(it.at,safe.now))+(msg.resolved?' · 已解决':'')),
         h('div',{className:'dsc-text dsc-bubble'},it.text),
         h('button',{type:'button',className:'dsc-link-btn','aria-expanded':exp,onClick:()=>toggleExpand(it.id)},exp?'收起依据':'查看依据'),
         canSend&&!msg.synthetic&&first?h('button',{type:'button',className:'dsc-link-btn',onClick:()=>setReplyTo(first.id)},'引用'):null,
@@ -515,8 +529,8 @@ export function createChat(React, options = {}) {
         h('span', { className: 'dsc-title' }, '工作群聊'),
         h('span', { className: 'dsc-sub' }, `${members.length} 人`)),
       highlights.length?h('section',{key:'latest',className:'dsc-latest','aria-label':'近期工作变化'},
-        h('strong',null,'近期工作变化'),...highlights.map(m=>h('button',{key:m.id,type:'button',onClick:()=>revealMessage(m.id,'smooth'),className:'dsc-highlight'},
-          h('small',null,m.author+(m.at==null?'':' · '+formatTimeSeparator(m.at,safe.now))),h('span',null,m.text)))):null,
+        h('strong',null,changes.size?'上次查看后新增 '+changes.size+' 条工作记录':'近期工作变化'),...highlights.map(m=>h('button',{key:m.id,type:'button',onClick:()=>revealMessage(m.id,'smooth'),className:'dsc-highlight'},
+          h('small',null,[m.evidence?.some(e=>changes.has(e.id))?'新增':'',({block:'卡点',decision:'待决定',rework:'返工',result:'结果'})[m.category],m.author,m.at==null?'':formatTimeSeparator(m.at,safe.now)].filter(Boolean).join(' · ')),h('span',null,m.text)))):null,
       h('div', {
         key: 'list',
         className: 'dsc-list',

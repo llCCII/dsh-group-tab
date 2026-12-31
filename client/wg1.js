@@ -9,7 +9,7 @@ export function handoffs(s){
   if(!valid(s?.root)||s.blind||s.readOnly)return []
   const visible=currentRows(s.chat,s.root)
   const next={'待验收':'主控核对','已验收':'主控交付','已交付':'','退回':'执行者修改'}
-  return list(s.tasks).filter(t=>local(t,s.root)&&valid(t.id)&&valid(t.ownerId)&&t.ownerId!==s.root).flatMap(t=>{
+  return list(s.tasks).filter(t=>local(t,s.root)&&!offHidden(t)&&valid(t.id)&&valid(t.ownerId)&&t.ownerId!==s.root).flatMap(t=>{
     const state=t.state==='执行中'&&(t.rework||t.review)?'退回':t.state
     if(!Object.hasOwn(next,state))return []
     const row=state!=='退回'&&visible.findLast(m=>valid(m.text)&&m.taskId===t.id&&m.sid===t.ownerId&&(m.round??0)===(t.rework??0)&&submitted(m))
@@ -129,7 +129,7 @@ const recipients=(m,root)=>{
   return new Set([...targets,m.to].filter(x=>valid(x)&&x!=='all').map(x=>x==='root'?root:x))
 }
 const sees=(m,root,sid)=>{const to=recipients(m,root);return !to||sid===m.sid||to.has(sid)}
-const sourceRow=(m,root)=>local(m,root)&&!m.catchup&&valid(m.id)&&valid(m.sid)&&(users(m)||automatic(m))&&sees(m,root,root)
+const sourceRow=(m,root)=>local(m,root)&&!hiddenOriginal(m)&&!m.catchup&&valid(m.id)&&valid(m.sid)&&(users(m)||automatic(m))&&sees(m,root,root)
 const currentRows=(chat,root)=>[...new Map(list(chat).filter(m=>local(m,root)&&valid(m.id)).map(m=>[m.id,m])).values()].filter(m=>sourceRow(m,root))
 const replyKey=m=>typeof(m.replyTo||m.replyKey)==='string'?(m.replyTo||m.replyKey).replace(/:end$/,''):null
 const quoteFits=(original,reply,root)=>{
@@ -302,7 +302,7 @@ export function createOfficeEncounters(root){
         const id=encounterTaskKey(root,t.id,round,isReopenAction(action)?'reopen':action)
         if(action==='start'){
           const title=taskSummary(t.title)||taskSummary(m.text)
-          add({id,from:m.sid,to:null,targets:[],mode:'say',text:title?'已领：'+title:'已领取任务',
+          add({id,from:m.sid,to:null,targets:[],mode:'say',text:title&&[...title].length<=65&&!embeddedPath.test(title)?'已领：'+title:'已领取任务',
             alternatives:['已领取任务'],ref:m.id,taskId:t.id,at:m.at},key,false,action)
           continue
         }
@@ -385,7 +385,7 @@ function activityCards(rows,taskRows,authors){
     const taskId=m.taskId||null,key=taskId&&JSON.stringify([taskId,m.sid,m.round??m.rework??null])
     const folded=key&&previous?.key===key&&(category==='start'&&(previous.card.category==='start'||ack(m))||
       category==='progress'&&['start','progress'].includes(previous.card.category))
-    const card=folded?previous.card:{id:m.id,kind:'activity',text:summary,summary,author,authorRole,at:m.at,to:[],unread:false,
+    const card=folded?previous.card:{id:m.id,kind:'activity',text:summary,summary,author,authorRole,at:m.at,to:[],unread:false,plan:m.synthetic&&m.category==='progress',
       category,taskId,round:m.round,evidence:[],synthetic:!!m.synthetic}
     if(!folded)cards.push(card)
     card.evidence.push({id:m.id,at:m.at,author,authorRole,text:m.text,taskId,summary})
@@ -413,7 +413,7 @@ function activityCards(rows,taskRows,authors){
       (state==='待验收'||c.round!=null&&c.round>(card.round??0)))
     if(oldBlock)continue
     if(!card.taskId&&card.category==='block'&&cards.some(x=>x.author===card.author&&x.at>card.at&&x.taskId))continue
-    latest.set(JSON.stringify([card.taskId||card.author,action?card.category:'latest']),card)
+    latest.set(JSON.stringify([card.taskId||card.author,card.plan?card.id:action?card.category:'latest']),card)
   }
   const rank=c=>priority[c.category]<=2?priority[c.category]:3
   const current=[...latest.values()]
@@ -427,6 +427,12 @@ export function teaState(state,member,at,now,open){
   if(member.live||open||!['idle','resting'].includes(state))return state==='resting'?'idle':state
   return Number.isSafeInteger(at)&&at>=0&&now-at>=TEA_IDLE_MS?'resting':'idle'
 }
+function stepCount(m){
+  const {done,n}=m.steps||{}
+  if(Number.isSafeInteger(n)&&n>0&&Number.isSafeInteger(done)&&done>=0&&done<=n)return done+'/'+n
+  if(m.steps!==undefined)return ''
+  return Number.isFinite(m.progress)&&m.progress>=0&&m.progress<=1?Math.floor(m.progress*100)+'%':''
+}
 export function modelSeats(people,activity,blind){
   if(blind)return people
   const groups=new Map()
@@ -439,7 +445,10 @@ export function modelSeats(people,activity,blind){
   for(const ids of groups.values())ids.sort()
   return people.map(p=>{
     const m=activity.get(p.id),ids=groups.get(m?.modelName?.toLowerCase())
-    return ids?{...p,modelName:m.modelName,modelNumber:ids.length>1?String(ids.indexOf(p.id)+1).padStart(2,'0'):'',taskHint:m.modelTask||''}:p
+    if(!m)return p
+    const state=({working:'进行中',thinking:'思考中',blocked:'卡住',waiting:'等待',paused:'暂停',offline:'离线',limited:'限流','token-limit':'已达上限'})[p.state]
+    const taskHint=[state,m.live&&p.state==='working'&&stepCount(m),m.live&&taskSummary(m.stageLabel)||taskSummary(m.modelTask)].filter(Boolean).join(' · ')
+    return {...p,...(ids?{modelName:m.modelName,modelNumber:ids.length>1?String(ids.indexOf(p.id)+1).padStart(2,'0'):''}:{}),taskHint}
   })
 }
 export function placeOfficeMembers(members){
@@ -493,11 +502,12 @@ export function projector(root,core){
     const visibleReply=m=>{const id=replyKey(m);return id&&quoteFits(posted.get(id),m,root)?id:null}
     const receives=(m,id)=>id!==m.sid&&sees(m,root,id)&&list(m.deliveredTo).includes(id)
     const visible=new Set(rows.filter(m=>users(m)&&!automatic(m)).map(m=>m.id))
-    const taskRows=new Map(list(s.tasks).filter(t=>local(t,root)&&valid(t.id)).map(t=>[t.id,t]))
-    if(events.length>1800){
+    const taskRows=new Map(list(s.tasks).filter(t=>local(t,root)&&valid(t.id)&&!offHidden(t)).map(t=>[t.id,t]))
+    if(events.length>1800||[...tasks.keys()].some(id=>!taskRows.has(id))){
       bridge=createWG1(root);events=[];targets.clear();members.clear();tasks.clear()
     }
-    const delta=bridge.update({...s,chat:rows.filter(m=>!ack(m))},now),fresh=[],fx=[]
+    const activity=new Map(list(s.members).filter(m=>local(m,root)&&valid(m.sid)&&!offHidden(m)).map(m=>[m.sid,m]))
+    const delta=bridge.update({...s,members:[...activity.values()],tasks:[...taskRows.values()],chat:rows.filter(m=>!ack(m))},now),fresh=[],fx=[]
     const add=(type,actorId,payload={},taskId=null,at=now,replay=true)=>{
       const seq=events.length+fresh.length+1
       fresh.push({type,actorId,payload,taskId,at,replay,seq,id:JSON.stringify([root,seq])})
@@ -545,7 +555,6 @@ export function projector(root,core){
     if(fresh.length)events=events.concat(fresh)
     const next=core.project(events,now)
     // Session activity may exist without a ticket. Keep task faults and pauses authoritative.
-    const activity=new Map(list(s.members).filter(m=>local(m,root)).map(m=>[m.sid,m]))
     for(const [id,m] of activity){
       const role=firstTitle(m.role,m.duty,m.employeeId==='dsh-default-08'?'演示设计师':'',core.SEAT_ROLES?.[id===root?0:/^dsh-default-0[1-6]$/.test(m.employeeId)?Number(m.employeeId.slice(-1)):-1])
       if(role)memberRoles.set(id,role)
@@ -631,30 +640,44 @@ export function projector(root,core){
     for(const id of observations.keys())if(!taskRows.has(id))observations.delete(id)
     for(const [id,t] of taskRows){
       const prior=observations.get(id),stamp=JSON.stringify([t.ownerId,t.state,t.review,t.approved,t.rework])
-      const lastRow=rows.findLast(m=>m.taskId===id&&automatic(m)&&(m.round==null||m.round===(t.rework??0)))
       const changedOwner=prior?.stamp===stamp?prior.changedOwner:prior&&prior.ownerId!==t.ownerId
       const reworking=t.state==='执行中'&&(t.review&&!t.approved||t.rework>0||prior?.stamp===stamp&&prior.reworking||prior&&prior.state!=='执行中')
       const action=changedOwner?'owner':reworking?'rework':t.state==='已交付'?'delivered':t.state==='待验收'||t.state==='已验收'?'result':t.state==='执行中'?'started':'notice'
-      const updatedAt=time(t.updatedAt)??(typeof t.updatedAt==='string'?time(Date.parse(t.updatedAt)):null)
-      const at=updatedAt??(prior?.stamp===stamp?prior.at:prior&&!s.replay?now:null)
+      const updatedAt=eventAt(t.updatedAt)
       const represented=rows.some(m=>m.taskId===id&&automatic(m)&&(m.round==null||m.round===(t.rework??0))&&(
         action==='owner'&&takeover(m)&&m.sid===t.ownerId||action==='delivered'&&(m.kind==='done'||m.action==='deliver')||
         action==='started'&&m.sid===t.ownerId||action==='rework'&&workType(m)==='rework'&&(m.round!=null||updatedAt==null||m.at>=updatedAt)||
         action==='result'&&(t.state==='已验收'&&m.action==='accept'||t.state==='待验收'&&(t.approved?m.action==='review':submitted(m)&&m.sid===t.ownerId))))
       if(!represented){
         const heading=action==='rework'?'任务退回或返工':action==='owner'?'新负责人已接手':t.approved&&t.state==='待验收'?'已复审，待主控验收':valid(t.state)?t.state:'状态尚未确认'
-        const m={id:'task-state:'+id,kind:'system',taskId:id,sid:t.ownerId||root,name:t.owner,at:at??lastRow?.at??null,
+        const m={id:'task-state:'+id,kind:'system',taskId:id,sid:t.ownerId||root,name:t.owner,at:updatedAt,
           synthetic:true,category:action==='delivered'?'result':action==='started'?'start':action,heading,
           text:[heading,action==='rework'?t.review:null,['delivered','result'].includes(action)?t.evidence:null].filter(Boolean).join(' · '),round:t.rework}
         work.push([m,action==='rework'?t:{...t,review:null}])
       }
-      observations.set(id,{stamp,ownerId:t.ownerId,state:t.state,changedOwner,reworking,at})
+      observations.set(id,{stamp,ownerId:t.ownerId,state:t.state,changedOwner,reworking})
+    }
+    // A live plan is current state, not a journal entry. Never invent a speaker, clock or receipt.
+    if(!s.paused&&!s.readOnly&&!s.replay)for(const m of activity.values()){
+      if(!m.live||m.wgFault||m.state==='卡住'||openOwners.has(m.sid))continue
+      const count=stepCount(m)
+      if(!count)continue
+      const title=taskSummary(m.modelTask),stage=taskSummary(m.stageLabel)
+      const heading=['计划进度 '+count,title,stage&&stage!==title?'当前：'+stage:''].filter(Boolean).join(' · ')
+      work.push([{id:'plan-state:'+m.sid,kind:'system',sid:m.sid,at:null,category:'progress',synthetic:true,heading,text:'成员计划 · '+heading},null])
     }
     work.sort(([a],[b])=>byTime(a,b))
     const {cards,highlights}=activityCards(work,taskRows,authors)
+    for(const m of messages){
+      const row=posted.get(m.id)
+      if(row?.kind==='chat'&&!replyKey(row)&&(officeNoise.test(row.text)||embeddedPath.test(row.text))){
+        const {text}=sceneSummaryOptions(row,null,null)
+        m.summary=text==='有一条群内发言。'?'技术详情':text
+      }
+    }
     messages.push(...cards)
     for(const f of files)messages.push({id:'artifact:'+f.id,kind:'file',fileId:f.id,text:f.name+' · '+f.version,from:f.sid,to:[],at:f.at,unread:false,status:null})
-    messages.sort(byTime)
+    messages.sort((a,b)=>Number(!!a.plan)-Number(!!b.plan)||byTime(a,b))
     const coordinatedDiscussion=s.coordinatedDiscussion===true
     const topics=coordinatedDiscussion?list(s.topics).filter(t=>local(t,root)&&visible.has(t.id)):[]
     const numbered=modelSeats(people,activity,s.blind)
@@ -729,7 +752,7 @@ export function wgActions(root,current,ops){
     const to=coordinate?root:targets[0]||(s.inboxVersion>=2?'all':root)
     if(quote&&!quoteFits(quote,{sid:root,to:coordinate?'all':to,targets},root))return fail('引用仅限原消息受众，请调整发送对象')
     const passive=s.coordinatedDiscussion===true&&!coordinate&&targets.length===0&&s.inboxVersion>=2
-    const quoteText=quote?(automatic(quote)?workBrief(quote,list(s.tasks).find(t=>local(t,root)&&t.id===quote.taskId)):quote.text):''
+    const quoteText=quote?(automatic(quote)?workBrief(quote,list(s.tasks).find(t=>local(t,root)&&!offHidden(t)&&t.id===quote.taskId)):quote.text):''
     const result=await ops.send({groupId:root,thread:!coordinate&&targets.length>0,...(coordinate?{coordinate:true}:passive?{passive:true}:{}),text:quote?`「引用：${String(quoteText||'工作记录').slice(0,100)}」\n${text}`:text,to,targets:targets.length?targets:undefined,clientId})
     if(!result?.ok)return result||fail('未收到回执')
     if(result.receipt?.clientId!==clientId||result.receipt.status!=='delivered'&&!(passive&&result.receipt.status==='shown'))return {...fail('未确认全部送达，请核对群记录'),receipt:result.receipt}

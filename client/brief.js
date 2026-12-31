@@ -5,7 +5,9 @@ export function taskSummary(value){
  const text=clean(value).replace(/^(?:当前任务|正在|任务|本轮)[:： ]*/,'')
  if(/^\d+[.、）]|^\s*[-*] |\n\s*\d+[.、]/.test(text))return ''
  const action=text.split(/[。；\n]/)[0].trim()
- return action.length<=24&&!noise.test(action)?action:''
+ if(noise.test(action))return ''
+ const chars=[...action]
+ return chars.length<=72?action:chars.slice(0,44).join('')+'…'+chars.slice(-27).join('')
 }
 export function officeTaskTitle(value){
  const visible=clean(value).replace(/^(?:当前任务|正在|任务|本轮)[:： ]*/,'')
