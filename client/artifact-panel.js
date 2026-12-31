@@ -192,17 +192,19 @@ export function withTrace(file, crew, name) {
   const allowed = row => row && (!gid || !isForeignRecord(row,gid));
   const trace = !crew?.blind && allowed(file) ? crew : null;
   const history = (trace?.artifacts || []).filter(a=>allowed(a) && a.path && path(a.path)===path(file.path));
+  let revisionChange=history.length>1?'unverified':history.length?'single':'none';
   const revisions = history.map((a,i)=>{
     const label=String(a.version||'未记录版本'),prev=history[i+1];
     if(!Number.isSafeInteger(a.revision)||a.revision<2||prev?.revision!==a.revision-1)return label;
     const hashed=[a,prev].every(x=>typeof x.digest==='string'&&/^[a-f0-9]{64}$/.test(x.digest));
+    if(i===0&&hashed)revisionChange=a.digest===prev.digest?'same':'changed';
     const diff=[a,prev].every(x=>Number.isSafeInteger(x.size)&&x.size>=0)?a.size-prev.size:null;
     const content=hashed?(a.digest===prev.digest?'内容相同':'内容不同'):'内容未核对';
     return label+' · 相比 v'+prev.revision+'：'+content+(diff===null?'':'，大小变化 '+(diff>0?'+':'')+diff+' B');
   });
   const taskId = file.taskId || file.task?.id;
   const task = taskId && trace?.tasks?.find(t=>allowed(t)&&t.id===taskId);
-  return {...file,authorName:file.sid?name(file.sid):file.authorName,revisions,
+  return {...file,authorName:file.sid?name(file.sid):file.authorName,revisions,revisionChange,
     task:task?{id:task.id,title:task.title}:file.task,
     audit:task?[task.state,task.reviewBy?.sid?name(task.reviewBy.sid):'',task.review].filter(Boolean).join(' · '):''};
 }
@@ -241,7 +243,7 @@ function normalizeStage(raw) {
 }
 
 // 阶段只认显式证据；绝不从 version 大小、时间、列表顺序或 type=present/link 推断“最终”。
-function stageOf(file) {
+export function stageOf(file) {
   const explicit = firstText(file.stage, file.artifactStage, file.phase, file.deliveryStage);
   if (explicit) return normalizeStage(explicit);
   if (file.isFinal === true || file.final === true || file.finalVersion === true) return { key: 'final', label: '最终' };
@@ -339,6 +341,43 @@ function formatSize(v) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+// Use only complete, already-authorized text previews. Unsupported dialects stay plain text.
+export function previewSeries(name,text) {
+  if(!/\.[ct]sv$/i.test(name)||typeof text!=='string'||text.length>8192||/…$|\uFFFD|\x00/.test(text))return []
+  const sep=/\.tsv$/i.test(name)?'\t':','
+  const lines=text.replace(/^\uFEFF/,'').replace(/(?:\r?\n)+$/,'').split(/\r?\n/)
+  if(lines.length<3||lines.length>201)return []
+  const table=[]
+  for(const line of lines){
+    const cells=[]
+    // Deliberately reject multiline fields, unmatched quotes and unexpected separators.
+    let quoted=false,cell='',closed=false
+    for(let i=0;i<=line.length;i++){
+      const c=line[i]
+      if(!quoted&&(c===sep||i===line.length)){cells.push(cell.trim());cell='';closed=false;continue}
+      if(closed||i===line.length)return []
+      if(c!=='"'){cell+=c;continue}
+      if(quoted&&line[i+1]==='"'){cell+='"';i++;continue}
+      if(!quoted&&cell)return []
+      closed=quoted;quoted=!quoted
+    }
+    if(!cells[0]||cells.length>32||cells.length!==(table[0]?.length??cells.length))return []
+    table.push(cells)
+  }
+  const [header,...rows]=table,series=[]
+  if(new Set(header).size!==header.length)return []
+  for(let i=1;i<header.length&&series.length<3;i++){
+    const label=header[i],percent=rows[0][i].endsWith('%')
+    if(!label||/^(id|编号|序号|代码|年份|year|[+-]?[\d.]+%?)$/i.test(label))continue
+    if(!rows.every(r=>/^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(r[i])&&r[i].endsWith('%')===percent))continue
+    const values=rows.map(r=>Number(r[i].replace(/%$/,'')))
+    if(!values.every(n=>Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER))continue
+    const min=Math.min(0,...values),max=Math.max(0,...values),span=max-min||1
+    series.push({label,axis:header[0],zero:-min/span*100,count:rows.length,points:rows.slice(0,12).map((r,j)=>({name:r[0],text:r[i],start:(Math.min(values[j],0)-min)/span*100,width:Math.abs(values[j])/span*100}))})
+  }
+  return series
 }
 
 export function createArtifactPanel(React) {
@@ -650,7 +689,16 @@ export function createArtifactPanel(React) {
             'data-preview-src': 'true',
           }));
         } else {
-          previewChildren.push(h('pre', { key: 'p-text', className: 'wgap-preview-text', 'data-preview-text': 'true' }, shownPreview.text === '' ? '（空内容）' : shownPreview.text));
+          const charts=previewSeries(shownPreview.name,shownPreview.text)
+          for(const s of charts)previewChildren.push(h('figure',{key:'chart:'+s.label,style:{margin:'12px 0',overflowWrap:'anywhere'}},
+            h('figcaption',null,h('strong',null,s.label),' · 按'+s.axis+' · '+(s.count>12?'前 12 / ':'')+s.count+' 行'),
+            ...s.points.map((p,i)=>h('div',{key:i,style:{display:'grid',gridTemplateColumns:'28% 1fr 24%',gap:6,alignItems:'center',marginTop:6,fontVariantNumeric:'tabular-nums'}},
+              p.name,h('span',{'aria-hidden':true,style:{position:'relative',background:'var(--edge)',height:10,borderRadius:3}},
+                h('span',{style:{position:'absolute',left:p.start+'%',width:p.width+'%',height:'100%',background:p.start<s.zero?'var(--result-history)':'var(--mint)',borderRadius:3}}),
+                h('span',{style:{position:'absolute',left:s.zero+'%',height:'100%',borderLeft:'1px solid currentColor'}})),
+              h('span',{style:{textAlign:'right'}},p.text)))))
+          const original=h('pre', { key: 'p-text', className: 'wgap-preview-text', 'data-preview-text': 'true' }, shownPreview.text === '' ? '（空内容）' : shownPreview.text)
+          previewChildren.push(charts.length?h('details',{key:'table-source'},h('summary',null,'查看原始表格 · 最多绘制前三个数值列'),original):original)
         }
         children.push(h('div', { key: 'wgap-preview', className: 'wgap-preview', 'data-preview': shownPreview.key, 'data-preview-state': shownPreview.loading ? 'loading' : 'ready' }, previewChildren));
       }

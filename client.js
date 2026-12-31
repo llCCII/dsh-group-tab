@@ -5201,17 +5201,19 @@ function withTrace(file, crew, name) {
   const allowed = row => row && (!gid || !isForeignRecord(row,gid));
   const trace = !crew?.blind && allowed(file) ? crew : null;
   const history = (trace?.artifacts || []).filter(a=>allowed(a) && a.path && path(a.path)===path(file.path));
+  let revisionChange=history.length>1?'unverified':history.length?'single':'none';
   const revisions = history.map((a,i)=>{
     const label=String(a.version||'未记录版本'),prev=history[i+1];
     if(!Number.isSafeInteger(a.revision)||a.revision<2||prev?.revision!==a.revision-1)return label;
     const hashed=[a,prev].every(x=>typeof x.digest==='string'&&/^[a-f0-9]{64}$/.test(x.digest));
+    if(i===0&&hashed)revisionChange=a.digest===prev.digest?'same':'changed';
     const diff=[a,prev].every(x=>Number.isSafeInteger(x.size)&&x.size>=0)?a.size-prev.size:null;
     const content=hashed?(a.digest===prev.digest?'内容相同':'内容不同'):'内容未核对';
     return label+' · 相比 v'+prev.revision+'：'+content+(diff===null?'':'，大小变化 '+(diff>0?'+':'')+diff+' B');
   });
   const taskId = file.taskId || file.task?.id;
   const task = taskId && trace?.tasks?.find(t=>allowed(t)&&t.id===taskId);
-  return {...file,authorName:file.sid?name(file.sid):file.authorName,revisions,
+  return {...file,authorName:file.sid?name(file.sid):file.authorName,revisions,revisionChange,
     task:task?{id:task.id,title:task.title}:file.task,
     audit:task?[task.state,task.reviewBy?.sid?name(task.reviewBy.sid):'',task.review].filter(Boolean).join(' · '):''};
 }
@@ -5348,6 +5350,43 @@ function formatSize(v) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+// Use only complete, already-authorized text previews. Unsupported dialects stay plain text.
+function previewSeries(name,text) {
+  if(!/\.[ct]sv$/i.test(name)||typeof text!=='string'||text.length>8192||/…$|\uFFFD|\x00/.test(text))return []
+  const sep=/\.tsv$/i.test(name)?'\t':','
+  const lines=text.replace(/^\uFEFF/,'').replace(/(?:\r?\n)+$/,'').split(/\r?\n/)
+  if(lines.length<3||lines.length>201)return []
+  const table=[]
+  for(const line of lines){
+    const cells=[]
+    // Deliberately reject multiline fields, unmatched quotes and unexpected separators.
+    let quoted=false,cell='',closed=false
+    for(let i=0;i<=line.length;i++){
+      const c=line[i]
+      if(!quoted&&(c===sep||i===line.length)){cells.push(cell.trim());cell='';closed=false;continue}
+      if(closed||i===line.length)return []
+      if(c!=='"'){cell+=c;continue}
+      if(quoted&&line[i+1]==='"'){cell+='"';i++;continue}
+      if(!quoted&&cell)return []
+      closed=quoted;quoted=!quoted
+    }
+    if(!cells[0]||cells.length>32||cells.length!==(table[0]?.length??cells.length))return []
+    table.push(cells)
+  }
+  const [header,...rows]=table,series=[]
+  if(new Set(header).size!==header.length)return []
+  for(let i=1;i<header.length&&series.length<3;i++){
+    const label=header[i],percent=rows[0][i].endsWith('%')
+    if(!label||/^(id|编号|序号|代码|年份|year|[+-]?[\d.]+%?)$/i.test(label))continue
+    if(!rows.every(r=>/^[+-]?(?:\d+\.?\d*|\.\d+)%?$/.test(r[i])&&r[i].endsWith('%')===percent))continue
+    const values=rows.map(r=>Number(r[i].replace(/%$/,'')))
+    if(!values.every(n=>Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER))continue
+    const min=Math.min(0,...values),max=Math.max(0,...values),span=max-min||1
+    series.push({label,axis:header[0],zero:-min/span*100,count:rows.length,points:rows.slice(0,12).map((r,j)=>({name:r[0],text:r[i],start:(Math.min(values[j],0)-min)/span*100,width:Math.abs(values[j])/span*100}))})
+  }
+  return series
 }
 
 function createArtifactPanel(React) {
@@ -5659,7 +5698,16 @@ function createArtifactPanel(React) {
             'data-preview-src': 'true',
           }));
         } else {
-          previewChildren.push(h('pre', { key: 'p-text', className: 'wgap-preview-text', 'data-preview-text': 'true' }, shownPreview.text === '' ? '（空内容）' : shownPreview.text));
+          const charts=previewSeries(shownPreview.name,shownPreview.text)
+          for(const s of charts)previewChildren.push(h('figure',{key:'chart:'+s.label,style:{margin:'12px 0',overflowWrap:'anywhere'}},
+            h('figcaption',null,h('strong',null,s.label),' · 按'+s.axis+' · '+(s.count>12?'前 12 / ':'')+s.count+' 行'),
+            ...s.points.map((p,i)=>h('div',{key:i,style:{display:'grid',gridTemplateColumns:'28% 1fr 24%',gap:6,alignItems:'center',marginTop:6,fontVariantNumeric:'tabular-nums'}},
+              p.name,h('span',{'aria-hidden':true,style:{position:'relative',background:'var(--edge)',height:10,borderRadius:3}},
+                h('span',{style:{position:'absolute',left:p.start+'%',width:p.width+'%',height:'100%',background:p.start<s.zero?'var(--result-history)':'var(--mint)',borderRadius:3}}),
+                h('span',{style:{position:'absolute',left:s.zero+'%',height:'100%',borderLeft:'1px solid currentColor'}})),
+              h('span',{style:{textAlign:'right'}},p.text)))))
+          const original=h('pre', { key: 'p-text', className: 'wgap-preview-text', 'data-preview-text': 'true' }, shownPreview.text === '' ? '（空内容）' : shownPreview.text)
+          previewChildren.push(charts.length?h('details',{key:'table-source'},h('summary',null,'查看原始表格 · 最多绘制前三个数值列'),original):original)
         }
         children.push(h('div', { key: 'wgap-preview', className: 'wgap-preview', 'data-preview': shownPreview.key, 'data-preview-state': shownPreview.loading ? 'loading' : 'ready' }, previewChildren));
       }
@@ -5828,7 +5876,7 @@ function createArtifactPanel(React) {
 
 
 
-return Object.freeze({ARTIFACT_PANEL_VERSION,ARTIFACT_CATEGORIES,classifyArtifact,isForeignRecord,withTrace,createArtifactPanel,createArtifactPanel,default:createArtifactPanel})})(),
+return Object.freeze({ARTIFACT_PANEL_VERSION,ARTIFACT_CATEGORIES,classifyArtifact,isForeignRecord,withTrace,stageOf,previewSeries,createArtifactPanel,createArtifactPanel,default:createArtifactPanel})})(),
 taskBoard:(()=>{
 'use strict';
 const groups=['待处理','进行中','其他','已结束']
@@ -14413,14 +14461,18 @@ function pcDeep(color) {
       const ref=artifactMessageRef(file)
       const text=[name,path,version,origin,author,task,file.task?.title,file.taskTitle,ref].join(' ').toLowerCase()
       if(!terms.every(term=>text.includes(term)))continue
-      rows.push({file,name,path,version,origin,author,task,ref,key:JSON.stringify([file.wgId,file.sid,path||name,version,ref])})
+      const category=wgr3.artifactPanel.classifyArtifact(file),stage=wgr3.artifactPanel.stageOf(file)?.key||'unknown'
+      const history=file.revisionChange||(file.revisions?.length>1?'unverified':file.revisions?.length===1?'single':'none')
+      rows.push({file,name,path,version,origin,author,task,ref,category,stage,history,key:JSON.stringify([file.wgId,file.sid,path||name,version,ref])})
     }
     return {counts,rows,atLimit:counts.all>=60||[...perMember.values()].some(n=>n>=40)}
   }
   function ResultsPanel({blind,...props}){
     const [query,search]=R.useState(''),[source,filter]=R.useState(''),[chosen,select]=R.useState(null)
-    const {rows,counts,atLimit}=resultIndex(props.files,props.groupId,blind,query,source)
-    const active=!!(query.trim()||source)
+    const [facet,focusChart]=R.useState(null)
+    const {rows:pool,counts,atLimit}=resultIndex(props.files,props.groupId,blind,query,source)
+    const rows=facet?pool.filter(r=>r[facet.field]===facet.key):pool
+    const active=!!(query.trim()||source||facet)
     const muted={color:'var(--muted)',fontSize:12}
     const box={minWidth:0,maxWidth:'100%',boxSizing:'border-box',overflowWrap:'anywhere',background:'var(--paper)',color:'inherit',border:'1px solid var(--edge)',borderRadius:9,padding:'7px 10px',font:'inherit'}
     if(blind||!counts.all)return h('section',{role:'status',style:{...box,padding:16}},
@@ -14428,9 +14480,27 @@ function pcDeep(color) {
       h('div',{style:muted},blind?'盲审结束后再查看文件和来源。':'成员展示文件或在回复中附上工作区文件链接后，可在这里查看。'))
     // 搜索命中只展开一条原记录，避免面板默认的“优先已展示”隐藏其他命中。
     const hit=active&&rows.find(row=>row.key===chosen)
-    const reset=()=>{search('');filter('');select(null)}
+    const reset=()=>{search('');filter('');select(null);focusChart(null)}
+    function distribution(field,title,labels,color){
+      const bins=labels.map(([key,label])=>({key,label,n:pool.filter(r=>r[field]===key).length})).filter(b=>b.n)
+      return h('div',{role:'group','aria-label':title,style:{minWidth:0}},h('strong',{style:muted},title),...bins.map(({key,label,n})=>{
+        const pressed=facet?.field===field&&facet.key===key
+        return h('button',{key,type:'button','aria-pressed':pressed,'aria-label':title+' · '+label+' '+n+' 条',
+          onClick:()=>{focusChart(pressed?null:{field,key,label});select(null)},
+          style:{...box,background:'transparent',borderColor:pressed?color:'transparent',width:'100%',display:'grid',gridTemplateColumns:'5em minmax(0,1fr) 2em',gap:6,padding:'5px 3px',alignItems:'center',fontSize:13,textAlign:'left'}},
+          label,h('span',{'aria-hidden':true,style:{background:'var(--edge)',borderRadius:4}},h('span',{style:{display:'block',height:8,borderRadius:4,width:100*n/pool.length+'%',background:color}})),
+          h('b',{style:{textAlign:'right',fontVariantNumeric:'tabular-nums'}},n))
+      }))
+    }
     return h('section',{'aria-label':'成果检索',style:{minWidth:0,overflowWrap:'anywhere'}},
       atLimit?h('p',{style:muted},'仅检索当前列表：每人最多 40 条，全群最多 60 条，优先保留各成员的最新成果。'):null,
+      pool.length&&!hit?h('section',{'aria-label':'成果概览',style:{...box,padding:12,marginBottom:10}},
+        h('strong',null,'成果概览 · '+pool.length+' 条记录'),h('div',{style:muted},'点击条形筛选，再点取消。阶段不代表验收结果。'),
+        h('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,190px),1fr))',gap:10,marginTop:8}},
+          distribution('category','文件类型',wgr3.artifactPanel.ARTIFACT_CATEGORIES.map(c=>[c.key,c.label]),'var(--mint)'),
+          distribution('stage','交付阶段',[['process','过程稿'],['candidate','候选稿'],['final','定稿'],['other','其他标注'],['unknown','未标注']],'var(--result-stage)'),
+          distribution('history','同路径最近两次提交',[['changed','内容变化'],['same','内容相同'],['unverified','未核对'],['single','一次提交'],['none','无记录']],'var(--result-history)'))):null,
+      facet&&!hit?h('button',{type:'button',style:{...box,marginBottom:8},onClick:()=>{focusChart(null);select(null)}},'取消筛选：'+facet.label+' · '+rows.length+' 条 ×'):null,
       h('div',{role:'group','aria-label':'按来源查找记录',style:{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',marginBottom:8}},
         ...[['all','全部'],['present','已展示'],['link','消息链接']].map(([id,label])=>h('button',{
           key:id,type:'button','aria-pressed':source===id,style:{...box,fontSize:12,padding:'4px 8px',color:source===id?'var(--mint)':'var(--muted)',borderColor:source===id?'var(--mint)':'var(--edge)'},
@@ -14450,6 +14520,7 @@ function pcDeep(color) {
           row.path&&row.path!==row.name?h('div',{style:muted},row.path):null))))
   }
   const roomStyle=`
+  .room5{--result-stage:#9fc6ff;--result-history:#f5bf83}
   .room5{container-type:inline-size;color-scheme:dark;--mint:#71e4c4;--muted:#adb6c7;--edge:#30343e;--paper:#1e2129;line-height:1.55;scrollbar-width:thin;scrollbar-color:#464d5a transparent}
   .room5,.room5 .wg-stage,.room5 .wgb-scroll{scrollbar-gutter:stable;min-width:0}
   .room5 :is(button,summary,select){cursor:pointer}.room5 :focus-visible{outline:2px solid var(--mint);outline-offset:2px}
@@ -16174,7 +16245,7 @@ function MathFlow({sid,sidebar}) {
     }
     if(page==='成果'){
       const records=h(R.Fragment,null,pro?.blind||snap.c?.blind?null:h(HistoryDisclosure,{key:'trace:'+sid,style:{...tile,marginTop:12},renderHistory}),review)
-      const panel=run?runPanel(run,rowsTable,source.c.experiments):source.c&&!source.c.blind&&!pro?.blind?h('small',null,'成果视图 · 暂无模型指标，训练需接入工作群上报。'):null
+      const panel=run?runPanel(run,rowsTable,source.c.experiments):null
       if(ArtifactPanel)return shell(h('div',{style:sheet},
         panel,artifactPanelNode,
         h('div',{role:'status'},notice),
