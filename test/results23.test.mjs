@@ -46,6 +46,17 @@ test('长名和路径完整保留；旧提交不是可独立预览的当前版�
   assert.deepEqual(row.file.revisions,['old'])
   assert.equal(index([file],'g',false,'old','').rows.length,0)
 })
+test('同路径只比较本群连续版本，大小相同不推断内容相同，缺摘要不猜测',()=>{
+  const file={path:'report',groupId:'g',taskId:'T1'}
+  const row={path:'report',version:'v1',revision:1,size:10,digest:'a'.repeat(64)}
+  const current={...row,version:'v2',revision:2,digest:'b'.repeat(64)}
+  const trace=(artifacts,blind=false)=>artifactPanel.withTrace(file,{root:'g',blind,artifacts,tasks:[{id:'T1',root:'other',review:'private'}]},()=> '主控')
+  const shown=trace([current,{...row,root:'other',version:'private'},row])
+  assert.deepEqual(shown.revisions,['v2 · 相比 v1：内容不同，大小变化 0 B','v1']);assert.equal(shown.audit,'')
+  assert.match(trace([{...current,digest:null,size:14},row]).revisions[0],/内容未核对，大小变化 \+4 B/)
+  assert.equal(trace([{...current,revision:3},row]).revisions[0],'v2')
+  assert.deepEqual(trace([current,row],true).revisions,[])
+})
 test('成果视图契约：复用原回调和原文件，检索不触发自动预览，窄栏保留换行',()=>{
   const view=shell.slice(shell.indexOf('  function ResultsPanel('),shell.indexOf('  const roomStyle='))
   assert.match(view,/hidden:active\},h\(ArtifactPanel,props\)/)

@@ -5197,9 +5197,20 @@ function isForeignRecord(file, gid) {
 
 function withTrace(file, crew, name) {
   const path = s => String(s || '').replaceAll('\\','/').replace(/^\.\//,'');
-  const revisions = (crew?.artifacts || []).filter(a=>a.path && path(a.path)===path(file.path)).map(a=>String(a.version||'未记录版本'));
+  const gid = crew?.root || file.groupId;
+  const allowed = row => row && (!gid || !isForeignRecord(row,gid));
+  const trace = !crew?.blind && allowed(file) ? crew : null;
+  const history = (trace?.artifacts || []).filter(a=>allowed(a) && a.path && path(a.path)===path(file.path));
+  const revisions = history.map((a,i)=>{
+    const label=String(a.version||'未记录版本'),prev=history[i+1];
+    if(!Number.isSafeInteger(a.revision)||a.revision<2||prev?.revision!==a.revision-1)return label;
+    const hashed=[a,prev].every(x=>typeof x.digest==='string'&&/^[a-f0-9]{64}$/.test(x.digest));
+    const diff=[a,prev].every(x=>Number.isSafeInteger(x.size)&&x.size>=0)?a.size-prev.size:null;
+    const content=hashed?(a.digest===prev.digest?'内容相同':'内容不同'):'内容未核对';
+    return label+' · 相比 v'+prev.revision+'：'+content+(diff===null?'':'，大小变化 '+(diff>0?'+':'')+diff+' B');
+  });
   const taskId = file.taskId || file.task?.id;
-  const task = taskId && crew?.tasks?.find(t=>t.id===taskId);
+  const task = taskId && trace?.tasks?.find(t=>allowed(t)&&t.id===taskId);
   return {...file,authorName:file.sid?name(file.sid):file.authorName,revisions,
     task:task?{id:task.id,title:task.title}:file.task,
     audit:task?[task.state,task.reviewBy?.sid?name(task.reviewBy.sid):'',task.review].filter(Boolean).join(' · '):''};
