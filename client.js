@@ -15243,7 +15243,7 @@ function MathFlow({sid,sidebar}) {
           })
           note(op==='sendMail'?'已写入，等待外部读取':v.mail.answer?'收到文件回复，来源未验证':'暂未收到回复');return
         }
-        if(op!=='list'){if(op!=='models')edit(empty);note(op==='save'?'已保存，确认后再启用。':op==='models'?'已保存，下一次派工生效。':'已更新');refresh()}
+        if(op!=='list'){if(op==='save'||op==='remove'&&row.id===draft.id)edit(empty);note(op==='save'?'已保存，确认后再启用。':op==='models'?'已保存，下一次派工生效。':'已更新');refresh()}
       }catch(err){
         if(op==='models'&&err?.status===409){
           try{
@@ -15258,7 +15258,8 @@ function MathFlow({sid,sidebar}) {
     const box=(key,label)=>h('label',{style:{display:'block',marginTop:7}},label,h('input',{style:{...field,width:'100%',boxSizing:'border-box'},value:draft[key],disabled:pending,onChange:e=>edit({...draft,[key]:e.target.value})}))
     const prefix='WORKGROUP_AI_'+draft.id.slice(3).toUpperCase()+'_'
     R.useEffect(()=>{void act('list')},[sid])
-    const existing=data?.rows.some(x=>x.id===draft.id)
+    const existing=data?.rows.find(x=>x.id===draft.id)
+    const reserved=existing?.kind==='mail'||!!existing?.pin
     const [query,search]=R.useState(''),[advanced,expand]=R.useState(false)
     let total=0,chosen=0
     const cards=(data?.catalog||[]).map(({name,routes})=>{
@@ -15333,11 +15334,11 @@ function MathFlow({sid,sidebar}) {
         btn(x.enabled?'停用':'确认启用',()=>act('toggle',{id:x.id}),false,pending||(!x.enabled&&!x.ready)),
         !x.enabled&&btn('删除',()=>act('remove',{id:x.id}),false,pending))),
       h('div',{style:{marginTop:12}},btn(advanced?'收起高级设置':'添加其他 AI · 高级设置',()=>expand(!advanced))),
-      advanced&&h('div',null,h('p',null,existing?'编辑 AI · 保存后将停用':'添加 AI'),
-      h('select',{'aria-label':'连接方式',value:draft.kind,onChange:e=>edit({...draft,kind:e.target.value,model:''})},...[['ollama','Ollama · 11434'],['lmstudio','LM Studio · 1234'],['api','OpenAI 兼容接口'],['cli','CLI · 标准输入'],['acp','ACP v1 · stdio']].map(([k,n])=>h('option',{key:k,value:k},n))),
+      advanced&&h('div',null,h('p',null,reserved?'该标识已用于共享收件箱或已绑定的程序，请更换标识。':existing?'编辑 AI · 保存后将停用':'添加 AI'),
+      h('select',{'aria-label':'连接方式',disabled:pending,value:draft.kind,onChange:e=>edit({...draft,kind:e.target.value,model:''})},...[['ollama','Ollama · 11434'],['lmstudio','LM Studio · 1234'],['api','OpenAI 兼容接口'],['cli','CLI · 标准输入'],['acp','ACP v1 · stdio']].map(([k,n])=>h('option',{key:k,value:k},n))),
       box('id','标识：ai- 后接小写字母开头的字母数字，最多 20 位'),box('name','员工显示名'),!program&&box('model','模型 ID'),
       h('p',null,program?'宿主变量：'+prefix+'EXE（可信程序绝对路径）、'+prefix+'ARGS（可选 JSON 参数数组）。程序以当前用户运行，仅使用可信工具。':draft.kind==='api'?'宿主变量：'+prefix+'BASE（含版本路径）、'+prefix+'KEY（本机可选）。仅支持本机网关或受支持的国内服务。':'请先在本机启动模型服务。'),
-      btn(existing?'保存修改并停用':'添加 AI',()=>act('save',draft),true,pending||!data||!draft.name||(!program&&!draft.model)),
+      !reserved&&btn(existing?'保存修改并停用':'添加 AI',()=>act('save',draft),true,pending||!data||!draft.name||(!program&&!draft.model)),
       existing&&btn('取消编辑',()=>edit(empty),false,pending),
       h('p',null,'派工可能计费。仅支持豆包、DuMate 和 Dot 的旧策略会拒绝新增成员。CLI / ACP 以当前用户权限运行，可访问文件和网络。')))
   }

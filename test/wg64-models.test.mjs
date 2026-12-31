@@ -112,7 +112,7 @@ test('共享收件箱：写入和检查回复期间保留下一条草稿，查�
   const h=(type,p,...children)=>({type,p,children}),btn=(label,onClick)=>h('button',{onClick},label)
   const post=async(_,url,v)=>{
     calls.push(v)
-    return {ok:true,rev:'1',rows:[{id,kind:'mail',enabled:true}],desktop:[{id,name:'演示',dir:'sample'}],mail:v.op==='list'?null:{key:'k',answer:v.op==='readMail'?'收到':null}}
+    return {ok:true,rev:'1',rows:[{id,kind:'mail',enabled:true}],desktop:[{id,name:'演示',dir:'sample'}],mail:['sendMail','readMail'].includes(v.op)?{key:'k',answer:v.op==='readMail'?'收到':null}:null}
   }
   const Component=runInNewContext('('+shell.match(/function AiLinks\([\s\S]*?\n  \}/)[0]+')',{R,h,btn,field:{},post})
   const render=()=>{i=0;return Component({sid:'s',refresh(){}})}
@@ -124,4 +124,10 @@ test('共享收件箱：写入和检查回复期间保留下一条草稿，查�
   const read=find(render(),'检查回复').onClick();edit('第二条');await read
   assert.equal(draft().value,'第二条');assert.equal(calls.at(-1).row.key,'k');assert.ok(!('text' in calls.at(-1).row))
   await find(render(),'写入消息').onClick();assert.equal(draft().value,'')
+  find(render(),'添加其他 AI · 高级设置').onClick()
+  const fields=x=>[...(x?.type==='input'&&x.p.type===undefined?[x.p]:[]),...(x?.children||[]).flatMap(fields)]
+  fields(render())[0].onChange({target:{value:id}})
+  assert.match(JSON.stringify(render()),/请更换标识/);assert.doesNotMatch(JSON.stringify(render()),/保存修改并停用/)
+  fields(render())[0].onChange({target:{value:'ai-another'}})
+  await find(render(),'停用').onClick();assert.equal(fields(render())[0].value,'ai-another')
 })

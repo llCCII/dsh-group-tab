@@ -10,6 +10,8 @@ test('desktop mailbox: host only, isolation, bounded reply, cancellation',async 
  const id='ai-doubao',act=(op,a={})=>links(op,{rev:links().rev,id,...a},true)
  assert.throws(()=>links('mail',{rev:'0',id}));assert.throws(()=>act('mail',{id:'ai-../x'}))
  const v=act('mail'),dir=v.desktop[0].dir;assert.equal(v.desktop.length,10)
+ assert.throws(()=>act('save',{name:'测试',kind:'ollama',model:'demo'}),{code:'EAICONFIG'})
+ assert.equal(links().rev,v.rev)
  const {key}=act('sendMail',{text:'ping'}).mail
  assert.equal(act('readMail',{key}).mail.answer,null);assert.throws(()=>act('readMail',{key:'../x'}))
  const file=join(dir,key+'.reply.txt');fs.writeFileSync(file,'pong');assert.equal(act('readMail',{key}).mail.answer,'pong')
