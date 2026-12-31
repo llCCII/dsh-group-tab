@@ -47,6 +47,23 @@ export function boardSummary(crew,sid){
   return {count,blocks}
 }
 export function pendingCount(crew,sid){return boardSummary(crew,sid).count}
+// Estimate time to submission, not review or delivery. Never pool across rooms or routes.
+export function submissionEta(t,rows,now=Date.now()){
+  const eligible=x=>x.began>0&&Number.isFinite(x.began)&&x.began<=now&&!x.rework&&!x.attempts&&!x.dependsOn?.length&&!stuck(x)
+  if(t.state!=='执行中'||!eligible(t)||!t.kind||!t.route||t.route==='未知')return ''
+  const elapsed=now-t.began
+  const samples=rows.filter(x=>x.id!==t.id&&x.route===t.route&&x.kind===t.kind&&x.evidenceType===t.evidenceType&&eligible(x)&&
+    ['已验收','已交付'].includes(x.state)&&Number.isFinite(x.submittedAt)&&x.submittedAt>x.began&&x.submittedAt<=now)
+    .sort((a,b)=>b.submittedAt-a.submittedAt).slice(0,30).map(x=>x.submittedAt-x.began).sort((a,b)=>a-b)
+  if(samples.length<3)return ''
+  const longer=samples.filter(ms=>ms>elapsed)
+  const basis='本群同类同模型 '+samples.length+' 单'
+  if(!longer.length)return '已超过历史耗时，暂不估时 · '+basis
+  if(longer.length<3)return ''
+  const minutes=q=>Math.ceil((longer[Math.floor((longer.length-1)*q)]-elapsed)/60000)
+  const low=minutes(.2),high=minutes(.8)
+  return '预计距提交约 '+(low===high?low:low+'–'+high)+' 分钟 · '+basis
+}
 function blockReason(t){return [t.recovery,t.blocked,t.blockEvent?.text].find(v=>typeof v==='string'&&v.trim())}
 function nextAction(t){
   if(t.state==='待复审')return '异源复审'
@@ -58,7 +75,7 @@ function nextAction(t){
   return ''
 }
 export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
-  const h=R.createElement,[filter,set]=R.useState(-1),tasks=focusId!=null?[]:boardRows(crew,sid)
+  const h=R.createElement,[filter,set]=R.useState(-1),tasks=boardRows(crew,sid)
   const counts=groups.map((_,i)=>tasks.filter(t=>group(t)===i).length)
   const active=counts[filter]?filter:-1
   R.useEffect(()=>{if(active!==filter)set(-1)},[active,filter])
@@ -73,7 +90,7 @@ export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
   const remaining=shown.length-limit
   const row={display:'flex',alignItems:'baseline',flexWrap:'wrap',gap:6}
   if(focusId!=null){
-    const target=scopedRows(crew,sid).get(focusId)
+    const target=tasks.find(t=>t.id===focusId)
     return h('section',{style:{overflowWrap:'anywhere',minWidth:0}},
       h('div',{style:{...row,justifyContent:'space-between'}},h('strong',null,'工单 · '+focusId),h('button',{type:'button',onClick:onBack},'返回全部任务')),
       target?card(target):h('p',{role:'status'},'这张工单已不在当前群记录中。'))
@@ -97,9 +114,11 @@ export function TaskBoard({R,crew,sid,name,brief,onBlock,focusId,onBack}){
       const reason=stuck(t)&&blockReason(t)
       const text=reason||result||(t.progress??(/^验收[:：]/.test(t.checkpoint)?'':t.checkpoint))
       const next=nextAction(t)
+      const eta=!crew.paused&&submissionEta(t,tasks)
       return h('div',{key:t.id,style:{marginBlock:10,padding:'2px 10px',borderInlineStart:'3px solid '+tone}},
         h('div',{style:row},h('b',{style:{color:tone}},status),h('small',null,t.ownerId?name(t.ownerId):'未指定负责人'),t.rework>0?h('small',null,'返工 '+t.rework+' 次'):null),
         h('strong',null,title),text&&h('div',null,(reason?'卡点：':result?'结果：':'进展：')+brief({kind:'progress',text})),
+        eta&&h('small',null,eta),
         t.dependsOn?.length>0&&h('div',null,t.waitingFor?.length?'等待验收：'+t.waitingFor.join('、'):'前置已通过：'+t.dependsOn.join('、')),
         t.request?.status==='pending'&&h('div',null,(t.request.kind==='handoff'?'申请交接：':'申请增援：')+t.request.text),
         t.evidenceDetails&&h('details',null,h('summary',null,'分类核验记录'),h('div',null,t.evidenceDetails.artifact),h('div',null,t.evidenceDetails.check+' · '+t.evidenceDetails.result)),
