@@ -37,6 +37,17 @@ function fixture(t){
   return {view,act,ok,start,receipt,proof,accept,host,agents,emit}
 }
 
+test('只展示当前工单备选经验的编号和来源，不带原文、不把准备当采用',async t=>{
+  const {view,start,receipt}=fixture(t),crewTaskId=await start('A')
+  const args={action:'workPrepare',requestId:'req',workItemId:'item',employeeId:'dsh-default-01'}
+  const work={...args,tag:'WG-0123456789abcdef',crewTaskId,childSid:'A'}
+  const prepare=childSid=>receipt('R','workgroup_staff',args,JSON.stringify({ok:true,work:{...work,childSid},experienceRefs:[
+    {id:'m-1',source:'profile',state:'verified',text:'private'},{id:'e-2',source:'scope',state:'reference'},{id:'bad',source:'profile',state:'reference'}]}))
+  prepare('B');assert.deepEqual(view().tasks[0].experienceRefs,[])
+  prepare('A');const row=view().tasks[0]
+  assert.deepEqual(row.experienceRefs,[{id:'m-1',source:'profile'},{id:'e-2',source:'scope'}]);assert.deepEqual(row.used,[])
+})
+
 test('用量优先宿主总数，区分缓存零值和缺报，异常来源不计入工单',async t=>{
   const {view,start,emit}=fixture(t)
   await start('A')
