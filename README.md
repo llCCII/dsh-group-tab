@@ -1,12 +1,45 @@
-![工作群：给 AI 团队一间像素办公室，查看开发、测试、文档和复核工位](docs/pixel-office.png)
-
-# Workgroup · DSH Desktop 工作群
+# Workgroup · 给 AI 团队一间像素办公室
 
 [![CI](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml/badge.svg)](https://github.com/llCCII/dsh-group-tab/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-69dfbd)](LICENSE) [安装指南](#安装与卸载) · [反馈问题](https://github.com/llCCII/dsh-group-tab/issues)
 
-**A pixel office for your AI agents.** See who’s working, trace decisions back to messages, and review handoffs in one sidebar.
+**谁在写代码？谁在等复核？最后交付的表格在哪？** 打开 DSH Desktop 的工作群侧栏，从工位看进度，从会议室追溯决定，从成果页找到文件。
 
-在 DSH Desktop 侧栏查看谁在工作、交付了什么、哪里需要接手。从会议室摘要可以回到原消息，从群头可以直接打开复盘。
+*A pixel office for AI agents in DSH Desktop. Follow handoffs, filter deliverables and chart CSV data in the sidebar.*
+
+**[下载 RC.63 预发布包](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.63)**　·　**[体验 RC.64 新功能（源码）](https://github.com/llCCII/dsh-group-tab/tree/workgroup/rc64)**　·　[静态预览](docs/results-preview.png)
+
+![RC.64 演示：从 8 份成果筛出 2 张表，比较 4 个方案的响应时间，再选择工作群可以使用的模型](docs/workgroup-tour.gif)
+
+*11 秒看 RC.64：使用虚构数据和组件输出制作的示意动画，非实机录屏。图中高亮用于讲解，耗时不是产品跑分。*
+
+## RC.64 新增了什么？
+
+| 你想知道 | 在工作群里这样看 |
+| --- | --- |
+| 哪份是我要的文件？ | 在**成果**点「表格」，再按作者、任务或文件名缩小范围。也能按交付阶段、最近两次提交是否变化筛选。 |
+| 四个方案哪个更快？ | 点开 **CSV / TSV 预览**，先看数值条形图，再展开原表核对。示例中的方案 B 为 96 ms，基线为 240 ms。 |
+| 哪些模型可以接单？ | **设置 → AI 接入管理**默认勾选宿主允许的内部模型。可以逐项取消、按组恢复；外接应用单独授权。 |
+| 还要等多久？ | 单人工作也有步骤简报。同类样本足够时，任务板给出距提交的时间区间；复审时间另算。 |
+| 上游改了，下游还能算通过吗？ | 内置后台支持工单依赖。前置任务返工会撤销下游验收；可按任务类型附上产物、检查方法和结果。 |
+
+> **想试动图里的功能？** RC.63 安装包不包含上述更新。切到 [RC.64 分支](https://github.com/llCCII/dsh-group-tab/tree/workgroup/rc64)，按下方[构建步骤](#构建和测试)验证后执行 `npm pack --ignore-scripts`，再用插件管理器安装生成的 `.tgz`。模型选择由同一 Profile 下的工作群共享，不改变宿主权限。
+
+<details>
+<summary>复制演示数据，自己试一次图表预览</summary>
+
+将下面内容保存为工作区中的 `响应时间.csv`，让助手在当前群展示这个文件，然后打开「成果 → 表格 → 响应时间.csv → 预览」。
+
+```csv
+方案,响应时间 (ms)
+基线,240
+方案 A,168
+方案 B,96
+方案 C,144
+```
+
+第一列是标签。预览最多画三个数值列、展示前 12 行，每列独立刻度。截断或列数不齐时只显示文本。切换到成果页不会自动读取表格正文。
+
+</details>
 
 ## 一次修复，四个人怎么接力？
 
@@ -14,7 +47,7 @@
 
 ![协作动图：发现问题、提交修复、独立复核、验收交付](docs/handoff.gif)
 
-*封面和动图使用虚构任务演示协作过程，并非实时录屏。* [查看静态图](docs/handoff.png)
+*虚构任务示意，非实时录屏。* [查看交接静态图](docs/handoff.png) · [看看像素办公室](docs/pixel-office.png)
 
 ## 工作群设置与协作（rc.64 源码）
 
@@ -45,7 +78,8 @@
 - **经验采用**只统计负责人在 `submit` 中用 `experienceUse` 声明采用的本轮备选编号和原因。准备过不等于采用过；结果表仅保留本轮及同一负责人最近一次退回。依赖变更也可能导致重开，不宜据此给经验排名。
 - **用量**不是账单。无法唯一归属到工单的用量不硬分摊，因此工单合计可能小于本群总量。独立后台没有提供的字段不会由侧栏补造。
 
-## 应用接入
+<details>
+<summary>进阶配置：应用接入、外部成员与授权范围</summary>
 
 设置页新增 AI 接入管理、动态岗位、技能副本授权和交付校验。豆包已在隔离环境验证文件收发。TRAE CN、DuMate 和 WorkBuddy 的后台接入仍为实验功能，尚未通过完整问答验收。检测到程序或握手成功不等于可派单，实际使用还需登录和宿主授权。
 
@@ -57,6 +91,8 @@
 - 豆包：设置 `WORKGROUP_DOUBAO_EXE` 和 `WORKGROUP_DOUBAO_STATUS`，后者为可信检测程序写出的 JSON（`ok` 为 true，`at` 为最近 26 小时内的 ISO 时间）。CLI 需支持本项目使用的模型和 JSON 回执。
 - DuMate：通过环境变量提供 `DUMATE_API_KEY`、`DUMATE_USER_ID`、`DUMATE_ROUTE` 和 `DUMATE_DEVICE_ID`。不从桌面客户端提取登录态。发送任务会将正文交给相应平台，可能消耗额度。外部派单须由调度插件提供 `workgroup/external-slot` 授权，未加载时拒绝派遣。
 - 可选本地配置：在 `DSH_PROFILE_DIR` 下新建 `workgroup-apps.json`，或用 `WORKGROUP_APPS` 指定绝对路径。示例 `{"providers":{"my-ide":"我的助手","studio-cn":"TRAE"}}`，键为 DSH 供应商 ID；只能映射已授权路由。`tools` 可指定本地工具根目录（对应 `WORKGROUP_TOOLS`）。不要把本机配置或密钥放进仓库。
+
+</details>
 
 ## 六个视图
 
@@ -78,7 +114,7 @@
 
 </details>
 
-如果工作群帮你少翻了几次聊天记录，欢迎给仓库点一颗 **Star**。也欢迎在 Issues 分享你的多智能体协作场景。
+如果工作群帮你少翻了几次聊天记录，欢迎点一颗 **Star**。还想让成果页看懂哪种文件？[告诉我们你的使用场景](https://github.com/llCCII/dsh-group-tab/issues)，请使用脱敏样例。
 
 ## 安装与卸载
 
