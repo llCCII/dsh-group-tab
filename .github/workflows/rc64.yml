@@ -1,0 +1,50 @@
+name: Package Workgroup rc.64
+on:
+  push:
+    tags: ['v3.0.0-rc.64']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          npm pack --ignore-scripts
+          mkdir clean
+          tar xzf dsh-workgroup-room3-3.0.0-rc.64.tgz -C clean
+          cd clean/package
+          node --check client.js
+          node --test test/*.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workgroup
+          path: dsh-workgroup-room3-3.0.0-rc.64.tgz
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: workgroup
+      - run: |
+          sha256sum *.tgz > SHA256SUMS
+          gh release create v3.0.0-rc.64 *.tgz SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title '工作群 RC.64 · 成果图表与模型选择' --notes-file - <<'NOTES'
+          ![11 秒功能示意](https://raw.githubusercontent.com/llCCII/dsh-group-tab/v3.0.0-rc.64/docs/workgroup-tour.gif)
+
+          - **成果**：点图表筛选文件类型、交付阶段和版本变化；手动预览 CSV / TSV 时可比较数值并核对原文。
+          - **设置 → AI 接入管理**：内部模型默认跟随宿主，可逐项勾选、按组恢复；外接应用单独授权。
+          - **协作**：单人阶段简报、基于历史样本的提交估时，以及内置后台的工单依赖和返工联动。
+
+          下载下方 `.tgz`，对照 `SHA256SUMS` 校验后，在 DSH 插件管理器安装或替换。升级前保留旧包。动画使用示例数据，外接应用仍需宿主授权与实际连通验证。
+          NOTES
+        env:
+          GH_TOKEN: ${{ github.token }}

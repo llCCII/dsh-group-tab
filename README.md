@@ -6,7 +6,7 @@
 
 *A pixel office for AI agents in DSH Desktop. Follow handoffs, filter deliverables and chart CSV data in the sidebar.*
 
-**[下载 RC.63 预发布包](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.63)**　·　**[体验 RC.64 新功能（源码）](https://github.com/llCCII/dsh-group-tab/tree/workgroup/rc64)**　·　[静态预览](docs/results-preview.png)
+**[下载 RC.64 安装包](https://github.com/llCCII/dsh-group-tab/releases/download/v3.0.0-rc.64/dsh-workgroup-room3-3.0.0-rc.64.tgz)**　·　[预发布说明与校验值](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.64)　·　[静态预览](docs/results-preview.png)
 
 ![RC.64 演示：从 8 份成果筛出 2 张表，比较 4 个方案的响应时间，再选择工作群可以使用的模型](docs/workgroup-tour.gif)
 
@@ -22,7 +22,7 @@
 | 还要等多久？ | 单人工作也有步骤简报。同类样本足够时，任务板给出距提交的时间区间；复审时间另算。 |
 | 上游改了，下游还能算通过吗？ | 内置后台支持工单依赖。前置任务返工会撤销下游验收；可按任务类型附上产物、检查方法和结果。 |
 
-> **想试动图里的功能？** RC.63 安装包不包含上述更新。切到 [RC.64 分支](https://github.com/llCCII/dsh-group-tab/tree/workgroup/rc64)，按下方[构建步骤](#构建和测试)验证后执行 `npm pack --ignore-scripts`，再用插件管理器安装生成的 `.tgz`。模型选择由同一 Profile 下的工作群共享，不改变宿主权限。
+> **想试动图里的功能？** 在 DSH 插件管理器安装 RC.64 的 `.tgz`，打开侧栏「工作群 → 成果」。下方有一份可以直接试的 CSV。模型选择由同一 Profile 下的工作群共享，不改变宿主权限。
 
 <details>
 <summary>复制演示数据，自己试一次图表预览</summary>
@@ -49,7 +49,7 @@
 
 *虚构任务示意，非实时录屏。* [查看交接静态图](docs/handoff.png) · [看看像素办公室](docs/pixel-office.png)
 
-## 工作群设置与协作（rc.64 源码）
+## 工作群设置与协作（RC.64）
 
 **成果 → 图表概览**：按当前列表记录统计文件类型、交付阶段、同路径最近两次提交的内容变化。点击条形查看匹配记录，再点取消；可结合来源和搜索。未标注不算定稿，内容变化只比较相邻记录的完整摘要，不代表已验收或可恢复。
 
@@ -119,7 +119,7 @@
 ## 安装与卸载
 
 1. 准备支持插件的 DSH Desktop 和下文列出的宿主服务。升级前保留原安装包。
-2. 从 [rc.63 发布页](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.63) 下载 **dsh-workgroup-room3-3.0.0-rc.63.tgz**，不要选 Source code。用 **DSH 插件管理器**在实际使用的 Profile 中安装或替换旧版本，无需编译。源码用户也可自行构建后运行 `npm pack --ignore-scripts`。
+2. 从 [RC.64 发布页](https://github.com/llCCII/dsh-group-tab/releases/tag/v3.0.0-rc.64) 下载 **dsh-workgroup-room3-3.0.0-rc.64.tgz**，不要选 Source code。对照 `SHA256SUMS` 校验后，用 **DSH 插件管理器**在实际使用的 Profile 中安装或替换旧版本，无需编译。源码用户也可自行构建后运行 `npm pack --ignore-scripts`。
 3. 通过插件管理器确认版本并启用。在空闲时按管理器提示重新加载，打开侧栏「工作群」。先在测试群核对，不要用正式任务试派发。
 4. 卸载时，在插件管理器停用并移除此包，按提示重载。如需回退，安装已备份的兼容版本。不手动删除会话、工作群数据或旧插件配置。
 
